@@ -37,6 +37,13 @@
 | 项 | 状态 |
 |---|---|
 | S1 报告 | `path_eff_s1_holdout_230.md` |
+| 账户层 | `path_eff_account_layer_233.md` |
 | 108 crowd annotate | 已接线（config `crowd_gate`） |
-| path_eff 实时特征进 108 | **待签批后做**（本轮未改成交逻辑） |
-| 143 账户 | **未改**（等你） |
+| **143 账户 C_path72** | **已接入**（path_eff≤0.3189 + conf4 + 持有 72h） |
+| 优化网格 234 | 见 `path_eff_optimize_s0_234.md`（**不自动改冻结阈值**） |
+
+## 优化网格摘要（234，探索）
+
+- 冻结对照 q=0.33/hold=72：Sharpe≈1.19，med≈+$1.3  
+- 网格 top：q=0.40/hold=72 Sharpe≈1.30（略好）— **未改纸面**，若要升级须新 S1  
+- 叠加 isolated / vol15：**多数降频且不抬 Sharpe**；暂不作主规格

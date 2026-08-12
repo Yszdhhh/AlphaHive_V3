@@ -38,6 +38,7 @@ POSITIONS_CSV = REPORTS / "paper_positions.csv"
 EQUITY_A = REPORTS / "paper_equity_A.csv"
 EQUITY_B = REPORTS / "paper_equity_B.csv"
 EQUITY_C = REPORTS / "paper_equity_C.csv"
+EQUITY_C_PATH72 = REPORTS / "paper_equity_C_path72.csv"
 EQUITY_D = REPORTS / "paper_equity_D.csv"
 POSITIONS_D_CSV = REPORTS / "paper_positions_D.csv"
 NL_CANDIDATES = REPORTS / "newlisting_candidates.csv"
@@ -52,6 +53,11 @@ HOLD_H_A = 24               # 账户 A 固定持有
 STOP_LOSS_B = -0.20         # 账户 B 止损（Owner 签批 2026-08-08：-10% 负优化→-20%，180/验证：均值 +1.12%→+1.82%、触发 46%→13%）
 TRAIL_B = -0.50             # 账户 B trailing（cluster1 TRAILING_STOP，峰值回落 50%）
 MAX_HOLD_B = 168            # 账户 B 最大持仓（cluster1 MAX_HOLD_HOURS）
+# 账户 C_path72（Owner 2026-08-12 签批接入）：path_eff 低三分位 + 4h 确认 + 持有 72h
+# 阈值冻结自实验室 conf4 全样本 q33（reports/path_eff_account_layer_233.md）
+PATH_EFF_Q33 = 0.3189
+HOLD_H_PATH72 = 72
+PATH72_SETTLE_H = 90        # 确认+入场+72h 缓冲，可结算窗
 MDD_HALVE = -0.15           # 净值回撤 -15% → 仓位减半（chassis MDD_HALVE）
 MDD_CLEAR = -0.25           # 净值回撤 -25% → 停新仓（chassis MDD_CLEAR）
 INIT_EQUITY = 10000.0
@@ -105,6 +111,24 @@ def _latest_close(sym: str) -> float:
     return np.nan
 
 
+def path_eff_pre_event(prices: pd.DataFrame, ts: int, lookback: int = 24) -> float:
+    """事件前 lookback 根 1h 路径效率 = |净涨跌| / Σ|bar涨跌|（T0 已知，无前视）。"""
+    idx = prices["open_time"].to_numpy(dtype=np.int64)
+    pos = int(np.searchsorted(idx, ts, side="right") - 1)
+    if pos < lookback:
+        return float("nan")
+    closes = prices["close"].to_numpy(dtype=float)
+    c = closes[pos - lookback : pos + 1]
+    if len(c) < 6 or not np.isfinite(c).all() or c[0] <= 0:
+        return float("nan")
+    dr = np.diff(c)
+    sum_abs = float(np.nansum(np.abs(dr)))
+    net = abs(float(c[-1] - c[0]))
+    if sum_abs <= 1e-12:
+        return float("nan")
+    return net / sum_abs
+
+
 def simulate_confirm(event: pd.Series, prices: pd.DataFrame, size: float) -> dict:
     """账户 C（V_confirm，148 验证口径）：事件后 4h 收盘确认反弹才入场。
 
@@ -118,19 +142,52 @@ def simulate_confirm(event: pd.Series, prices: pd.DataFrame, size: float) -> dic
     pos = int(np.searchsorted(idx, ts, side="right"))
     if pos < 0 or pos + 168 >= len(prices):
         return {"exit_reason": "NO_DATA", "entry": np.nan, "exit": np.nan,
-                "pnl_net": np.nan, "hold_h": np.nan}
+                "pnl_net": np.nan, "hold_h": np.nan, "path_eff": np.nan}
     opens = prices["open"].to_numpy(dtype=float)
     closes = prices["close"].to_numpy(dtype=float)
+    pe = path_eff_pre_event(prices, ts)
     r4 = closes[pos + 4] / closes[pos] - 1.0
     if not np.isfinite(r4) or r4 <= 0:
         return {"exit_reason": "NO_ENTRY", "entry": np.nan, "exit": np.nan,
-                "pnl_net": 0.0, "hold_h": np.nan}
+                "pnl_net": 0.0, "hold_h": np.nan, "path_eff": pe}
     entry = float(opens[pos + 5])
     exit_px = float(closes[pos + 168])
     cost = entry * COST_BPS / 10000.0
     gross = exit_px / (entry + cost) - 1.0
     return {"exit_reason": "TIME", "entry": entry, "exit": exit_px,
-            "pnl_net": gross * ENTRY_NOMINAL * size, "hold_h": 163.0}
+            "pnl_net": gross * ENTRY_NOMINAL * size, "hold_h": 163.0, "path_eff": pe}
+
+
+def simulate_confirm_path72(event: pd.Series, prices: pd.DataFrame, size: float) -> dict:
+    """账户 C_path72：path_eff≤PATH_EFF_Q33 + 4h 确认入场 + 持有 72h 时间出。
+
+    - path_eff 用事件前 24h（T0 可知）；高于阈值 → NO_ENTRY（几何过滤）
+    - 确认/入场同 C；出场 = close[entry_i + 72]
+    """
+    ts = int(event["timestamp_ms"])
+    idx = prices["open_time"].to_numpy(dtype=np.int64)
+    pos = int(np.searchsorted(idx, ts, side="right"))
+    pe = path_eff_pre_event(prices, ts)
+    if pos < 0 or pos + 5 + HOLD_H_PATH72 >= len(prices):
+        return {"exit_reason": "NO_DATA", "entry": np.nan, "exit": np.nan,
+                "pnl_net": np.nan, "hold_h": np.nan, "path_eff": pe}
+    if not np.isfinite(pe) or pe > PATH_EFF_Q33:
+        return {"exit_reason": "NO_ENTRY", "entry": np.nan, "exit": np.nan,
+                "pnl_net": 0.0, "hold_h": np.nan, "path_eff": pe}
+    opens = prices["open"].to_numpy(dtype=float)
+    closes = prices["close"].to_numpy(dtype=float)
+    r4 = closes[pos + 4] / closes[pos] - 1.0
+    if not np.isfinite(r4) or r4 <= 0:
+        return {"exit_reason": "NO_ENTRY", "entry": np.nan, "exit": np.nan,
+                "pnl_net": 0.0, "hold_h": np.nan, "path_eff": pe}
+    entry_i = pos + 5
+    entry = float(opens[entry_i])
+    exit_px = float(closes[entry_i + HOLD_H_PATH72])
+    cost = entry * COST_BPS / 10000.0
+    gross = exit_px / (entry + cost) - 1.0
+    return {"exit_reason": "TIME_72", "entry": entry, "exit": exit_px,
+            "pnl_net": gross * ENTRY_NOMINAL * size, "hold_h": float(HOLD_H_PATH72),
+            "path_eff": pe}
 
 
 def simulate(event: pd.Series, prices: pd.DataFrame, hold_h: int,
@@ -258,7 +315,8 @@ def run() -> int:
     settle = events[events["timestamp_ms"] + 24 * HOUR_MS <= now_ms].copy()
     settle_a = settle[settle["timestamp_ms"] + 24 * HOUR_MS <= now_ms]
     settle_b = settle[settle["timestamp_ms"] + MAX_HOLD_B * HOUR_MS <= now_ms]
-    print(f"[143] 事件 {len(events)}，A 可结算 {len(settle_a)}，B 可结算 {len(settle_b)}")
+    settle_path72 = settle[settle["timestamp_ms"] + PATH72_SETTLE_H * HOUR_MS <= now_ms]
+    print(f"[143] 事件 {len(events)}，A 可结算 {len(settle_a)}，B/C 可结算 {len(settle_b)}，C_path72 可结算 {len(settle_path72)}")
     if settle.empty:
         print("[143] 无可结算事件，跳过")
         return 0
@@ -279,32 +337,47 @@ def run() -> int:
     size = 1.0
     settle_a_ids = set(settle_a["alert_id"].astype(str))
     settle_b_ids = set(settle_b["alert_id"].astype(str))
+    settle_path_ids = set(settle_path72["alert_id"].astype(str))
     for _, ev in settle.sort_values("timestamp_ms").iterrows():
         aid = str(ev["alert_id"])
         if aid in existing:
-            # 已有行：B/C 从 PENDING 解锁时必须写回 CSV（哪怕当天无新事件）
+            # 已有行：B/C/C_path72 从 PENDING 解锁时必须写回 CSV
             old = existing[aid]
             px = prices.get(ev["symbol"])
             sz = float(old.get("size", 1.0))
-            if px is not None and len(px) and aid in settle_b_ids:
-                if old.get("account_b_status") == "PENDING":
-                    b = simulate(ev, px, MAX_HOLD_B, STOP_LOSS_B, TRAIL_B, MAX_HOLD_B, sz)
-                    old["account_b_status"] = "SETTLED"
-                    old["account_b_entry"] = b["entry"]
-                    old["account_b_exit"] = b["exit"]
-                    old["account_b_reason"] = b["exit_reason"]
-                    old["account_b_pnl"] = b["pnl_net"]
-                    old["account_b_hold_h"] = b["hold_h"]
-                    existing_dirty = True
-                if old.get("account_c_status") == "PENDING":
-                    c = simulate_confirm(ev, px, sz)
-                    old["account_c_status"] = "SETTLED"
-                    old["account_c_entry"] = c["entry"]
-                    old["account_c_exit"] = c["exit"]
-                    old["account_c_reason"] = c["exit_reason"]
-                    old["account_c_pnl"] = c["pnl_net"]
-                    old["account_c_hold_h"] = c["hold_h"]
-                    existing_dirty = True
+            if px is not None and len(px):
+                if aid in settle_b_ids:
+                    if old.get("account_b_status") == "PENDING":
+                        b = simulate(ev, px, MAX_HOLD_B, STOP_LOSS_B, TRAIL_B, MAX_HOLD_B, sz)
+                        old["account_b_status"] = "SETTLED"
+                        old["account_b_entry"] = b["entry"]
+                        old["account_b_exit"] = b["exit"]
+                        old["account_b_reason"] = b["exit_reason"]
+                        old["account_b_pnl"] = b["pnl_net"]
+                        old["account_b_hold_h"] = b["hold_h"]
+                        existing_dirty = True
+                    if old.get("account_c_status") == "PENDING":
+                        c = simulate_confirm(ev, px, sz)
+                        old["account_c_status"] = "SETTLED"
+                        old["account_c_entry"] = c["entry"]
+                        old["account_c_exit"] = c["exit"]
+                        old["account_c_reason"] = c["exit_reason"]
+                        old["account_c_pnl"] = c["pnl_net"]
+                        old["account_c_hold_h"] = c["hold_h"]
+                        old["path_eff"] = c.get("path_eff", np.nan)
+                        existing_dirty = True
+                if aid in settle_path_ids:
+                    st_p = old.get("account_c_path72_status", "PENDING")
+                    if st_p is None or (isinstance(st_p, float) and np.isnan(st_p)) or str(st_p) == "PENDING":
+                        cp = simulate_confirm_path72(ev, px, sz)
+                        old["account_c_path72_status"] = "SETTLED"
+                        old["account_c_path72_entry"] = cp["entry"]
+                        old["account_c_path72_exit"] = cp["exit"]
+                        old["account_c_path72_reason"] = cp["exit_reason"]
+                        old["account_c_path72_pnl"] = cp["pnl_net"]
+                        old["account_c_path72_hold_h"] = cp["hold_h"]
+                        old["path_eff"] = cp.get("path_eff", old.get("path_eff", np.nan))
+                        existing_dirty = True
                 existing[aid] = old
             continue
         px = prices.get(ev["symbol"])
@@ -314,13 +387,17 @@ def run() -> int:
         a_status = "SETTLED" if aid in settle_a_ids else "PENDING"
         b_status = "SETTLED" if aid in settle_b_ids else "PENDING"
         c_status = "SETTLED" if aid in settle_b_ids else "PENDING"  # C 与 B 同需 168h
+        cp_status = "SETTLED" if aid in settle_path_ids else "PENDING"
         b = (simulate(ev, px, MAX_HOLD_B, STOP_LOSS_B, TRAIL_B, MAX_HOLD_B, size)
              if b_status == "SETTLED" else
              {"entry": np.nan, "exit": np.nan, "exit_reason": "PENDING",
               "pnl_net": 0.0, "hold_h": np.nan})
         c = (simulate_confirm(ev, px, size) if c_status == "SETTLED" else
              {"entry": np.nan, "exit": np.nan, "exit_reason": "PENDING",
-              "pnl_net": 0.0, "hold_h": np.nan})
+              "pnl_net": 0.0, "hold_h": np.nan, "path_eff": np.nan})
+        cp = (simulate_confirm_path72(ev, px, size) if cp_status == "SETTLED" else
+              {"entry": np.nan, "exit": np.nan, "exit_reason": "PENDING",
+               "pnl_net": 0.0, "hold_h": np.nan, "path_eff": np.nan})
         row = {
             "alert_id": aid, "symbol": ev["symbol"], "timestamp_ms": int(ev["timestamp_ms"]),
             "account_a_status": a_status,
@@ -334,7 +411,13 @@ def run() -> int:
             "account_c_status": c_status,
             "account_c_entry": c["entry"], "account_c_exit": c["exit"],
             "account_c_reason": c["exit_reason"], "account_c_pnl": c["pnl_net"],
-            "account_c_hold_h": c["hold_h"], "size": size,
+            "account_c_hold_h": c["hold_h"],
+            "account_c_path72_status": cp_status,
+            "account_c_path72_entry": cp["entry"], "account_c_path72_exit": cp["exit"],
+            "account_c_path72_reason": cp["exit_reason"], "account_c_path72_pnl": cp["pnl_net"],
+            "account_c_path72_hold_h": cp["hold_h"],
+            "path_eff": cp.get("path_eff", c.get("path_eff", np.nan)),
+            "size": size,
         }
         rows.append(row)
         if a_status == "SETTLED":
@@ -356,13 +439,22 @@ def run() -> int:
         merged.to_csv(POSITIONS_CSV, index=False, encoding="utf-8")
         print(f"[143] positions {len(merged)} 行 → {POSITIONS_CSV}")
 
-    # 日净值：三账户分别用各自 SETTLED pnl 重建
+    # 日净值：A/B/C/C_path72 分别用各自 SETTLED pnl 重建
     if POSITIONS_CSV.exists():
         pos = pd.read_csv(POSITIONS_CSV)
         if not pos.empty:
-            for acct, pnl_col, st_col, path in [("A", "account_a_pnl", "account_a_status", args.equity_a),
-                                                ("B", "account_b_pnl", "account_b_status", args.equity_b),
-                                                ("C", "account_c_pnl", "account_c_status", EQUITY_C)]:
+            acct_specs = [
+                ("A", "account_a_pnl", "account_a_status", args.equity_a),
+                ("B", "account_b_pnl", "account_b_status", args.equity_b),
+                ("C", "account_c_pnl", "account_c_status", EQUITY_C),
+            ]
+            if "account_c_path72_pnl" in pos.columns:
+                acct_specs.append(
+                    ("C_path72", "account_c_path72_pnl", "account_c_path72_status", EQUITY_C_PATH72)
+                )
+            for acct, pnl_col, st_col, path in acct_specs:
+                if pnl_col not in pos.columns:
+                    continue
                 sub = pos[pos[st_col].fillna("SETTLED") == "SETTLED"].sort_values("timestamp_ms")
                 pnl = pd.to_numeric(sub[pnl_col], errors="coerce").fillna(0.0)
                 eq = pd.concat([pd.Series([INIT_EQUITY]), INIT_EQUITY + pnl.cumsum()], ignore_index=True)
@@ -399,12 +491,13 @@ def run() -> int:
              f"- 事件源：{EVENTS_CSV.name}；入场=事件后下一 bar open；成本={COST_BPS}bps 单边",
              f"- A=固定持有 {HOLD_H_A}h 时间退出；B=止损 {STOP_LOSS_B:.0%}/trailing {TRAIL_B:.0%}/上限 {MAX_HOLD_B}h",
              f"- MDD 断路器：-15% 减半 / -25% 停新仓；仓位 ${ENTRY_NOMINAL:.0f}/事件；初始 ${INIT_EQUITY:.0f}\n",
-             "## 账户口径（A/B/C 同事件源 wash_cvd，三种执行对照；D 独立策略新币×确认）",
+             "## 账户口径（A/B/C/C_path72 同事件源 wash_cvd；D 独立策略新币×确认）",
              "| 账户 | 事件源 | 入场 | 退出 |",
              "|---|---|---|---|",
              "| A | wash_cvd/cvd_bear | 事件后下一 bar open | 固定 24h 时间退出（统计锚，无止损） |",
              "| B | wash_cvd/cvd_bear | 同 A | 止损 -20% / trailing 50% / 上限 168h / MDD 断路器 |",
              "| C | wash_cvd/cvd_bear | 4h 反弹确认后入场（V_confirm，148 口径） | 固定 163h |",
+             f"| C_path72 | wash_cvd/cvd_bear | path_eff≤{PATH_EFF_Q33} + 4h 确认后入场 | 固定 {HOLD_H_PATH72}h（233 账户层） |",
              "| D | 新币×确认（s009） | 候选确认后下一 bar open | 固定 163h |",
              "",
              "> **数据性质**：A/B/C 事件流 = 108 每日实时扫描（8-06 起，无历史回填）；"
@@ -414,21 +507,38 @@ def run() -> int:
     if pos.empty:
         lines.append("尚无结算仓位。")
     else:
-        for acct, pnl_col, st_col, reason_col in [("A", "account_a_pnl", "account_a_status", "account_a_reason"),
-                                                  ("B", "account_b_pnl", "account_b_status", "account_b_reason"),
-                                                  ("C", "account_c_pnl", "account_c_status", "account_c_reason")]:
+        for acct, pnl_col, st_col, reason_col in [
+            ("A", "account_a_pnl", "account_a_status", "account_a_reason"),
+            ("B", "account_b_pnl", "account_b_status", "account_b_reason"),
+            ("C", "account_c_pnl", "account_c_status", "account_c_reason"),
+            ("C_path72", "account_c_path72_pnl", "account_c_path72_status", "account_c_path72_reason"),
+        ]:
+            if pnl_col not in pos.columns:
+                continue
             sub = pos[pos[st_col].fillna("SETTLED") == "SETTLED"].sort_values("timestamp_ms")
             pnl = pd.to_numeric(sub[pnl_col], errors="coerce")
+            # C_path72：NO_ENTRY 记 0，仍算 SETTLED；报告「有成交」笔数用 reason 过滤
             n = int(pnl.notna().sum())
             if n == 0:
                 continue
+            traded = sub
+            if acct == "C_path72" and reason_col in sub.columns:
+                traded = sub[~sub[reason_col].isin(["NO_ENTRY", "NO_DATA", "PENDING"])]
             mdd = equity_mdd(pnl.fillna(0.0))
             eq_end = INIT_EQUITY + float(pnl.fillna(0.0).sum())
             lines.append(f"## 账户 {acct}\n")
             lines.append(f"- 已结算：{n} 笔；净盈亏 ${pnl.sum():+.2f}；期末净值 ${eq_end:.2f}")
+            if acct == "C_path72":
+                tp = pd.to_numeric(traded[pnl_col], errors="coerce") if len(traded) else pnl
+                lines.append(
+                    f"- 其中有成交（过 path_eff+确认）：{len(traded)} 笔；"
+                    f"成交胜率 {100 * (tp > 0).mean():.1f}%" if len(traded) else "- 有成交：0"
+                )
+                lines.append(f"- path_eff 阈值 ≤{PATH_EFF_Q33}（冻结 q33）；持有 {HOLD_H_PATH72}h")
             lines.append(f"- 胜率 {100 * (pnl > 0).mean():.1f}%；最大回撤 {mdd:.1%}")
-            reason = sub[reason_col].value_counts().to_dict()
-            lines.append(f"- 退出分布：{reason}")
+            if reason_col in sub.columns:
+                reason = sub[reason_col].value_counts().to_dict()
+                lines.append(f"- 退出分布：{reason}")
             lines.append("")
     # 账户 D（s009 新币×确认）：⚠️ 结算笔数 = 历史回填（159 首次运行回填池内新币全历史
     # washout 事件，6-01~8-04），非前向影子；前向影子自 8-09 起，未到 168h 结算窗
@@ -454,7 +564,10 @@ def run() -> int:
         pos_all = pd.read_csv(POSITIONS_CSV)
         ev_by_aid = {str(e["alert_id"]): e for _, e in events.iterrows()}
         for acct, st_col in [("A", "account_a_status"), ("B", "account_b_status"),
-                             ("C", "account_c_status")]:
+                             ("C", "account_c_status"),
+                             ("C_path72", "account_c_path72_status")]:
+            if st_col not in pos_all.columns:
+                continue
             pend = pos_all[pos_all[st_col].fillna("PENDING") == "PENDING"]
             for _, r in pend.iterrows():
                 sym = str(r["symbol"])
