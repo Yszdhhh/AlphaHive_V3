@@ -43,7 +43,7 @@
 | E30 | Token Unlock 卖压窗口（s017） | **watch**（观察·A 决策） | exploratory | primary | 扩历后 pct≥1% n=211 mean+2.44% CI+；SEI46%；MIXED。**Owner 2026-08-12：A 为主，停扩历** | 不升 historical_pass；重开=新源/Owner 明示 |
 | E31 | 截面中性 funding carry CS_MN（s018） | **candidate**（S0 红线） | exploratory | primary | S0+ n=3567 fund +1.9bps/期 price −8.1bps net27 −32bps；24h/72h 仍净负（`reports/s018_s0_local.md`） | **副槽**；**≠s014**；主规格倾向 NO_GO；勿进 S1 除非新卡 |
 | E32 | wash 事件拥挤度门控（cascade density） | **candidate** | exploratory | primary | 227：孤立−拥挤 r168 **+3.89% CI[+2.29,+5.51]**；孤立×conf4 +5.79%（`lab_geometry_crowd_227.md`） | 环境 annotate 候选；非新触发；接 108 需 Owner |
-| E33 | wash 路径几何 path_eff / 慢洗 | **candidate** | exploratory | primary | 227：conf4 内低 path_eff（曲折）+7.97% CI+；慢×conf4 +4.81%（同报告） | 须 S1 holdout；禁与 FAM-003 深度换皮混淆 |
+| E33 | wash 路径几何 path_eff / 慢洗 | **candidate**（**S1_PASS / PAPER_CANDIDATE**） | exploratory | primary | 230 holdout：选中 low；eval n=182 mean+13.6% CI[+5.4,+22.4] med+0.63% net27+；`PAPER_CANDIDATE_PATH_EFF.md` | **待 Owner 签批是否进 143**；未自动接线 |
 | E34 | s014 稀疏 funding 收租 | **watch**（S0 WEAK） | exploratory | primary | 226：fund +13bps < RT 16–27bps；价格腿更负 | 与墓地一致；默认不进 S1 |
 
 ## 检验预算（多重检验纪律，P1_5_B_GAUNTLET §9 迁移）

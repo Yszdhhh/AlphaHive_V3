@@ -57,15 +57,20 @@
 - D 纸面 stockish 样本极少；**结构污染不是当前主矛盾**  
 - 仍建议规则层显式 exclude stock/commodity 代币
 
-## 建议队列（继续）
+## 建议队列（继续）→ 2026-08-12 已执行
 
-| 序 | 动作 | 原因 |
+| 序 | 动作 | 结果 |
 |---|---|---|
-| 1 | **拥挤度 annotate 设计**（108 旁路，不改主触发） | 最清晰新门控 |
-| 2 | **path_eff / 慢洗盘 S1 holdout**（一次冻结） | 几何有边 |
-| 3 | **可执行 4h 窗内 MFE 重测** | 修正 229 前视 |
-| 4 | 前向影子继续；周报 n 与 med | 法庭 |
-| 5 | s014 休眠 | 已否决式 WEAK |
+| 1 | 拥挤度 annotate | **108 + yaml `crowd_gate` 已接线**（annotate-only） |
+| 2 | path_eff S1 holdout | **S1_PASS + PAPER_CANDIDATE** → 见 `PAPER_CANDIDATE_PATH_EFF.md` |
+| 3 | 可执行 4h MFE | S0 有边但 residual vs r4 **未过** → 非 paper |
+| 4 | 前向影子 | 继续 |
+| 5 | s014 | WEAK 休眠 |
+
+## 纸面通知
+
+- **需要 Owner 拍板：** `PATH_EFF_LOW`（E33）是否进 143  
+- 其余：**无新 PAPER_READY**（mfe4h 未过 residual；拥挤度仅 annotate）
 
 ## 产物索引
 

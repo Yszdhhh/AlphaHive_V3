@@ -483,12 +483,55 @@ def main() -> None:
 
     if rows:
         df = pd.DataFrame(rows)
+        # E32 拥挤度标注：本批 wash_cvd 候选在 ±window_hours 内的并发数（annotate-only）
+        crowd_cfg = rules.get("triggers", {}).get("wash_cvd", {}).get("crowd_gate", {}) or {}
+        if crowd_cfg.get("enabled", False):
+            win_ms = int(float(crowd_cfg.get("window_hours", 2)) * 3_600_000)
+            iso_max = int(crowd_cfg.get("isolated_max", 2))
+            crd_min = int(crowd_cfg.get("crowded_min", 5))
+            wash_mask = df["trigger"].astype(str) == "wash_cvd"
+            ts_w = pd.to_numeric(df.loc[wash_mask, "timestamp_ms"], errors="coerce").to_numpy(dtype=np.int64)
+            crowd_vals = np.full(len(df), np.nan)
+            crowd_status = np.array(["NA"] * len(df), dtype=object)
+            if len(ts_w):
+                order = np.argsort(ts_w)
+                ts_s = ts_w[order]
+                counts = np.zeros(len(ts_w), dtype=int)
+                for i, t in enumerate(ts_w):
+                    lo = int(np.searchsorted(ts_s, t - win_ms, side="left"))
+                    hi = int(np.searchsorted(ts_s, t + win_ms, side="right"))
+                    counts[i] = hi - lo
+                idx_wash = np.flatnonzero(wash_mask.to_numpy())
+                for j, ix in enumerate(idx_wash):
+                    c = int(counts[j])
+                    crowd_vals[ix] = c
+                    if c <= iso_max:
+                        crowd_status[ix] = "isolated"
+                    elif c >= crd_min:
+                        crowd_status[ix] = "crowded"
+                    else:
+                        crowd_status[ix] = "normal"
+            df["crowd_count"] = crowd_vals
+            df["crowd_status"] = crowd_status
+            # notes 追加
+            notes = df["notes"].fillna("").astype(str).to_numpy()
+            for i, st in enumerate(crowd_status):
+                if st == "isolated":
+                    notes[i] += " | crowd_isolated 研究偏好（E32）"
+                elif st == "crowded":
+                    notes[i] += " | crowd_crowded 研究建议降权/跳过（E32 cascade）"
+            df["notes"] = notes
+        else:
+            df["crowd_count"] = np.nan
+            df["crowd_status"] = "NA"
+
         df.to_csv(OUT_PATH, index=False)
         print(f"[108] 写入 {OUT_PATH}  候选={len(rows)}")
-        for r in rows:
+        for _, r in df.iterrows():
             print(f"  {r['trigger']:24s} {r['symbol']:14s} ts={pd.Timestamp(r['timestamp_ms'], unit='ms', tz='UTC'):%m-%d %H:%M} "
-                  f"regime={r['regime']:12s} feat={r['feature_value']:.2f} OI/MC={r['oi_to_mc_ratio']:.3f} "
-                  f"MC=${r['market_cap_usd']:,.0f} 24hVol=${r['liquidity_24h_usd']:,.0f} liq_ok={r['liquidity_ok']} score_vol={r['score_vol'] if r['score_vol'] is not None else 'NA'}")
+                  f"regime={str(r['regime']):12s} feat={float(r['feature_value']):.2f} OI/MC={r['oi_to_mc_ratio'] if pd.notna(r['oi_to_mc_ratio']) else float('nan'):.3f} "
+                  f"MC=${float(r['market_cap_usd']):,.0f} 24hVol=${float(r['liquidity_24h_usd']) if pd.notna(r['liquidity_24h_usd']) else 0:,.0f} "
+                  f"liq_ok={r['liquidity_ok']} crowd={r.get('crowd_status','NA')} score_vol={r['score_vol'] if r['score_vol'] is not None else 'NA'}")
     else:
         print(f"[108] 当前无触发候选（扫描 {len(symbols)} symbols）")
 

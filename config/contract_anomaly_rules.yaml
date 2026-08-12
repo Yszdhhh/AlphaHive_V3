@@ -72,6 +72,14 @@ triggers:
       behavior: annotate
       threshold: 0.5
       asof_days_back: 1
+    crowd_gate:
+      description: E32 事件拥挤度标注（227：孤立−拥挤 r168 +3.89%；annotate-only 不改触发）
+      enabled: true
+      behavior: annotate
+      # 同扫描批次内，|Δt|≤window_hours 的 wash_cvd 候选数（含自身）
+      window_hours: 2
+      isolated_max: 2
+      crowded_min: 5
   top_trader_short_extreme:
     description: top trader 空头极值（拥挤空头，轧空候选）
     feature: top_ratio_rank
