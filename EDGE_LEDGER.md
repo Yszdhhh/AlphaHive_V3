@@ -42,6 +42,9 @@
 | E29 | 本地-全球冲击分解（211 因子 8） | **candidate**（环境门控） | exploratory | primary | local_shock = z(alt 横截面波动+广度压力) − z(VIX)；高 T3 24h +1.90% vs 低 +0.16%，**高−低 +1.74% CI[+0.55,+3.02]（独立日 369）**——加密内部清杠杆后的 wash_cvd 反弹更强（score 已正交 VIX）；与 E24b（VIX_SYNTH 高门控）互补 | 环境门控候选（与 E24b/E26/E27 同类，接 108 需 Owner 签批）；需复核与 VIX 门控/regime 重叠度 |
 | E30 | Token Unlock 卖压窗口（s017） | **watch**（观察·A 决策） | exploratory | primary | 扩历后 pct≥1% n=211 mean+2.44% CI+；SEI46%；MIXED。**Owner 2026-08-12：A 为主，停扩历** | 不升 historical_pass；重开=新源/Owner 明示 |
 | E31 | 截面中性 funding carry CS_MN（s018） | **candidate**（S0 红线） | exploratory | primary | S0+ n=3567 fund +1.9bps/期 price −8.1bps net27 −32bps；24h/72h 仍净负（`reports/s018_s0_local.md`） | **副槽**；**≠s014**；主规格倾向 NO_GO；勿进 S1 除非新卡 |
+| E32 | wash 事件拥挤度门控（cascade density） | **candidate** | exploratory | primary | 227：孤立−拥挤 r168 **+3.89% CI[+2.29,+5.51]**；孤立×conf4 +5.79%（`lab_geometry_crowd_227.md`） | 环境 annotate 候选；非新触发；接 108 需 Owner |
+| E33 | wash 路径几何 path_eff / 慢洗 | **candidate** | exploratory | primary | 227：conf4 内低 path_eff（曲折）+7.97% CI+；慢×conf4 +4.81%（同报告） | 须 S1 holdout；禁与 FAM-003 深度换皮混淆 |
+| E34 | s014 稀疏 funding 收租 | **watch**（S0 WEAK） | exploratory | primary | 226：fund +13bps < RT 16–27bps；价格腿更负 | 与墓地一致；默认不进 S1 |
 
 ## 检验预算（多重检验纪律，P1_5_B_GAUNTLET §9 迁移）
 
