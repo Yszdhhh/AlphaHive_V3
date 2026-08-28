@@ -120,6 +120,9 @@ def health_report() -> dict[str, dict]:
         "binance_klines": (paths.binance_free.raw_1h / "klines" / "BTCUSDT.parquet", "open_time", 3),
         "binance_klines_history": (_bn_root / "history" / "klines" / "BTCUSDT.parquet", "open_time", 48),
         "binance_funding_history": (_bn_root / "history" / "funding" / "BTCUSDT.parquet", "fundingTime", 24),
+        "binance_oi": (Path(str(paths.binance_free.raw_1h)) / "oi" / "BTCUSDT.parquet", "timestamp", 6),
+        "binance_taker": (Path(str(paths.binance_free.raw_1h)) / "taker_buysell" / "BTCUSDT.parquet", "timestamp", 6),
+        "binance_funding_aligned": (Path(str(paths.binance_free.raw_1h)) / "funding_aligned" / "BTCUSDT.parquet", "open_time", 16),
         "coinalyze_liquidation": (paths.project.data / "coinalyze_liquidation" / "DOGEUSDT.parquet", "t", 96),
         "otc_premium": (paths.project.data / "otc_premium.csv", "date", 30),
         "macro_sp500": (paths.coinglass.macro / "SP500.parquet", None, 120),
@@ -163,6 +166,20 @@ def health_report() -> dict[str, dict]:
                 pass
         out[name] = {"exists": True, "last": last_s, "age_h": round(age_h, 1) if not pd.isna(age_h) else None,
                      "stale": stale}
+
+    pull_dir = _bn_root / "reports"
+    pulls = sorted(pull_dir.glob("pull_report_*.md"), key=lambda p: p.stat().st_mtime) if pull_dir.exists() else []
+    if not pulls:
+        out["binance_pull_report"] = {"exists": False, "age_h": None, "stale": True, "last": None}
+    else:
+        latest = pulls[-1]
+        age_h = (time.time() - latest.stat().st_mtime) / 3600.0
+        out["binance_pull_report"] = {
+            "exists": True,
+            "last": latest.name,
+            "age_h": round(age_h, 1),
+            "stale": age_h > 6.0,
+        }
     return out
 
 

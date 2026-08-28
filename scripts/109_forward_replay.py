@@ -34,9 +34,10 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from harness.lib.data_registry import paths
 from harness.lib.event_study import bootstrap_ci, forward_stats
 
-BINANCE_ROOT = Path(r"C:\Users\10639\Desktop\加密\binance_free_db\raw_1h")
+BINANCE_ROOT = Path(str(paths.binance_free.raw_1h))
 CANDIDATES_PATH = PROJECT_ROOT / "reports" / "contract_monitor_candidates.csv"
 OUT_CSV = PROJECT_ROOT / "reports" / "forward_replay_returns.csv"
 OUT_MD = PROJECT_ROOT / "reports" / "forward_replay_report.md"
@@ -118,15 +119,23 @@ def summarize(rets: np.ndarray, label: str, h: int) -> dict:
 
 
 def decay_monitor(cand_fwd: pd.DataFrame, base_ret: np.ndarray,
-                  block: int = 30, seed: int = 0, cusum_k: float = 0.5, cusum_h: float = 4.5) -> list[str]:
-    """事件计数窗口衰减监测（EDGE_LEDGER 配套，gemini 行业实践调研落地）。
+                  block: int = 30, seed: int = 0, cusum_k: float = 0.5, cusum_h: float = 4.5,
+                  base_ts: np.ndarray | None = None, mu_ref: float = 0.30) -> list[str]:
+    """事件计数窗口衰减监测（EDGE_LEDGER 配套；v2 2026-08-22 Owner 批准口径修复）。
 
     - 判决单位 = 事件计数窗口（非日历窗口），按时间序每 block 个事件一块
     - 判定对象 = 24h 净超额收益（相对基线横截面）
-    - CUSUM 简化版：z_i = ex_i / σ_ex，S^- = max(0, S^- + (-z_i - k))，S^- > h 触发预警
-    - 块级 CI 上限 < 0 → 衰退预警；CI 跨零 = 证据不足（不触发衰退）
+    - v2 修复①：基线超额改 asof 口径（每事件减去 ≤该事件时点的基线均值），消除全样本
+      均值的前视（此前前向重跑会把未来事件混进基线，历史块不可复现）
+    - v2 修复②：块级主判决改用 6h 时点桶聚类 bootstrap（bootstrap_ci(event_ts=...)），
+      i.i.d. CI 保留为参照列（M1）
+    - v2 修复③：CUSUM 参照系改为 mu_ref（预期净超额，默认 +0.30pp 经济下限，
+      --mu-ref 可调；冻结时登记不得事后挑值），σ 用截至当前事件的扩展窗 std（无前视）。
+      旧实现 z=(x−块内均值)/σ 对整块均匀衰减结构性失明（2025 式死亡漏报，干跑已实证）。
+    - 红线条款：watch 提示参照 mu_ref；退役只认经济下限（块级净 CI<0 或跌破经济地板），
+      绝不允许"低于 development 均值"本身触发退役。
     """
-    out: list[str] = ["\n## Decay 监测（事件计数窗口）\n"]
+    out: list[str] = ["\n## Decay 监测（事件计数窗口，v2 口径）\n"]
 
     def _fmt(x, plus: bool = False, nd: int = 2) -> str:
         if x is None or (isinstance(x, float) and not np.isfinite(x)):
@@ -139,49 +148,93 @@ def decay_monitor(cand_fwd: pd.DataFrame, base_ret: np.ndarray,
     df = cand_fwd.copy()
     df["timestamp"] = pd.to_numeric(df["timestamp"], errors="coerce")
     df = df.sort_values("timestamp").reset_index(drop=True)
-    base = pd.to_numeric(pd.Series(base_ret), errors="coerce").dropna().to_numpy()
-    ex_all = pd.to_numeric(df["ret_24h"], errors="coerce").to_numpy(dtype=float) - (
-        np.nanmean(base) if len(base) else np.nan)
-    df["ex24"] = ex_all
-    n_all = int(np.isfinite(ex_all).sum())
-    sigma = np.nanstd(ex_all) if n_all > 1 else np.nan
+    base = pd.to_numeric(pd.Series(base_ret), errors="coerce").to_numpy(dtype=float)
+    # v2①：asof 基线均值（≤事件时点），无前视
+    if base_ts is not None and len(base_ts) == len(base):
+        b_ts = pd.to_numeric(pd.Series(base_ts), errors="coerce").to_numpy(dtype=float)
+        ok = np.isfinite(base) & np.isfinite(b_ts)
+        b_val, b_ord = base[ok], b_ts[ok]
+        order = np.argsort(b_ord, kind="stable")
+        b_val, b_ord = b_val[order], b_ord[order]
+        ev_ts_all = df["timestamp"].to_numpy(dtype=np.int64)
+        pos = np.searchsorted(b_ord, ev_ts_all, side="right")
+        csum = np.concatenate([[0.0], np.cumsum(b_val)])
+        cnt = np.arange(0, len(b_val) + 1)
+        n_i = cnt[pos]
+        s_i = csum[pos]
+        asof_mean = np.where(n_i > 0, s_i / np.maximum(n_i, 1), np.nan)
+        ex_arr = pd.to_numeric(df["ret_24h"], errors="coerce").to_numpy(dtype=float) - asof_mean
+        base_note = "asof 基线均值（无前视，v2）"
+    else:
+        bb = base[np.isfinite(base)]
+        ex_arr = pd.to_numeric(df["ret_24h"], errors="coerce").to_numpy(dtype=float) - (
+            np.nanmean(bb) if len(bb) else np.nan)
+        base_note = "⚠️ 全样本基线均值（未提供 base_ts，含前视——过渡期保留）"
+    df["ex24"] = ex_arr
+    n_all = int(np.isfinite(ex_arr).sum())
 
     out.append(f"- 判决单位: 每 {block} 事件一块（非重叠，按时间序）；n 总={n_all}")
-    out.append(f"- CUSUM(向下, k={cusum_k}, h={cusum_h})：z_i = 事件超额/σ，S⁻ 超阈值触发预警\n")
-    out.append("| 块 | 时间范围 (北京时间) | n | 24h均值% | 超额% | CI | 判定 |")
-    out.append("|---|---|---|---|---|---|---|")
+    out.append(f"- 基线: {base_note}")
+    out.append(f"- CUSUM v2: z_i=(超额−μ_ref)/σ_expanding，μ_ref={mu_ref:+.2f}pp"
+               f"（经济下限默认，--mu-ref 可调）；S⁻ 超阈值触发 watch\n")
+    out.append("| 块 | 时间范围 (北京时间) | n | 24h均值% | 超额% | CI(聚类·主) | CI(iid·参照) | 判定 |")
+    out.append("|---|---|---|---|---|---|---|---|")
 
     s_minus = 0.0
+    sigma_run = np.nan
+    past_ex: list[float] = []
     rows: list[dict] = []
+    below_mu_streak = 0
     for i in range(0, len(df), block):
         sub = df.iloc[i:i + block]
         t0 = pd.Timestamp(int(sub["timestamp"].iloc[0]), unit="ms", tz="Asia/Shanghai").strftime("%m-%d %H:%M")
         t1 = pd.Timestamp(int(sub["timestamp"].iloc[-1]), unit="ms", tz="Asia/Shanghai").strftime("%m-%d %H:%M")
-        ev = pd.to_numeric(sub["ret_24h"], errors="coerce").dropna().to_numpy()
+        ret_raw = pd.to_numeric(sub["ret_24h"], errors="coerce").to_numpy()
+        finite = np.isfinite(ret_raw)
+        ev = ret_raw[finite]
+        ev_ts = (pd.to_numeric(sub["timestamp"], errors="coerce").to_numpy()[finite]
+                 if len(ev) else np.array([]))
         if len(ev) == 0 or len(base) == 0:
             rows.append({"label": f"{i // block + 1}", "t": f"{t0}~{t1}", "n": len(ev),
-                         "mean": np.nan, "ex": np.nan, "ci_lo": np.nan, "ci_hi": np.nan, "verdict": "无基线"})
+                         "mean": np.nan, "ex": np.nan,
+                         "ci_lo": np.nan, "ci_hi": np.nan,
+                         "iid_lo": np.nan, "iid_hi": np.nan, "verdict": "无基线"})
             continue
-        ci = bootstrap_ci(ev, base, n_boot=1000, alpha=0.05, seed=seed)
+        ci_c = bootstrap_ci(ev, base, n_boot=1000, alpha=0.05, seed=seed,
+                            event_ts=ev_ts.astype(float))
+        ci_i = bootstrap_ci(ev, base, n_boot=1000, alpha=0.05, seed=seed + 1)
         if len(ev) < block:
             verdict = "样本不足"
-        elif ci["ci_lo"] > 0:
+        elif ci_c["ci_lo"] > 0:
             verdict = "GO_LONG"
-        elif ci["ci_hi"] < 0:
+        elif ci_c["ci_hi"] < 0:
             verdict = "GO_SHORT"
         else:
             verdict = "NO_GO"
         rows.append({"label": f"{i // block + 1}", "t": f"{t0}~{t1}", "n": len(ev),
-                     "mean": float(np.nanmean(ev)), "ex": ci["mean_diff"],
-                     "ci_lo": ci["ci_lo"], "ci_hi": ci["ci_hi"], "verdict": verdict})
-        # CUSUM 更新
-        if np.isfinite(sigma) and sigma > 0:
-            for x in ev:
-                z = (x - np.nanmean(ev)) / sigma
+                     "mean": float(np.nanmean(ev)), "ex": ci_c["mean_diff"],
+                     "ci_lo": ci_c["ci_lo"], "ci_hi": ci_c["ci_hi"],
+                     "iid_lo": ci_i["ci_lo"], "iid_hi": ci_i["ci_hi"],
+                     "mode": ci_c.get("mode"), "verdict": verdict})
+        # CUSUM v2：z 相对 μ_ref，σ 用过去事件扩展窗（无前视；<10 个样本不累积）
+        ex_blk = pd.to_numeric(sub["ex24"], errors="coerce").to_numpy()
+        for x in ex_blk:
+            if not np.isfinite(x):
+                continue
+            if len(past_ex) >= 10:
+                sigma_run = float(np.std(past_ex, ddof=1))
+            if np.isfinite(sigma_run) and sigma_run > 0:
+                z = (x - mu_ref) / sigma_run
                 s_minus = max(0.0, s_minus + (-z - cusum_k))
+            past_ex.append(x)
+        if len(ev) == block and np.isfinite(ci_c["mean_diff"]) and ci_c["mean_diff"] < mu_ref:
+            below_mu_streak += 1
+        elif len(ev) == block:
+            below_mu_streak = 0
     for r in rows:
         out.append(f"| {r['label']} | {r['t']} | {r['n']} | {_fmt(r['mean'])} | {_fmt(r['ex'], plus=True)} "
-                   f"| {_fmt(r['ci_lo'], plus=True)} ~ {_fmt(r['ci_hi'], plus=True)} | {r['verdict']} |")
+                   f"| {_fmt(r['ci_lo'], plus=True)} ~ {_fmt(r['ci_hi'], plus=True)} "
+                   f"| {_fmt(r['iid_lo'], plus=True)} ~ {_fmt(r['iid_hi'], plus=True)} | {r['verdict']} |")
 
     # 累积判决 + 预警
     last = rows[-1] if rows else None
@@ -189,18 +242,25 @@ def decay_monitor(cand_fwd: pd.DataFrame, base_ret: np.ndarray,
     if n_all < block:
         out.append(f"**累积**: n={n_all} < {block} → 样本不足，观察中（不判衰退）")
     else:
-        ci_all = bootstrap_ci(ex_all[np.isfinite(ex_all)], base, n_boot=1000, alpha=0.05, seed=seed) if len(base) else {"mean_diff": np.nan, "ci_lo": np.nan, "ci_hi": np.nan}
+        fin = df["ex24"].to_numpy(dtype=float)
+        fin = fin[np.isfinite(fin)]
+        ci_all = bootstrap_ci(fin, base, n_boot=1000, alpha=0.05, seed=seed,
+                              event_ts=df["timestamp"].to_numpy(dtype=np.int64).astype(float)[np.isfinite(df["ex24"].to_numpy(dtype=float))]) if len(base) else {"mean_diff": np.nan, "ci_lo": np.nan, "ci_hi": np.nan}
         out.append(f"**累积**: n={n_all}，24h 超额 {_fmt(ci_all.get('mean_diff'), plus=True)} "
-                   f"CI[{_fmt(ci_all.get('ci_lo'), plus=True)}, {_fmt(ci_all.get('ci_hi'), plus=True)}]")
+                   f"CI[{_fmt(ci_all.get('ci_lo'), plus=True)}, {_fmt(ci_all.get('ci_hi'), plus=True)}]"
+                   f"（{ci_all.get('mode')}）")
     if np.isfinite(s_minus):
         flag = " ⚠️ **CUSUM 向下预警触发**" if s_minus > cusum_h else ""
-        out.append(f"**CUSUM S⁻** = {s_minus:.2f}（阈值 {cusum_h}）{flag}")
-    if last and np.isfinite(last.get("ci_hi")) and last["ci_hi"] < 0:
-        out.append(f"**⚠️ 衰退预警（块级）**: 最近块 {last['label']} 超额 CI 上限 {_fmt(last['ci_hi'], plus=True)} < 0 → 进入 watch")
+        out.append(f"**CUSUM S⁻** = {s_minus:.2f}（阈值 {cusum_h}；参照 μ_ref={mu_ref:+.2f}pp）{flag}")
+    if below_mu_streak >= 2:
+        out.append(f"**⚠️ watch 提示**: 连续 {below_mu_streak} 个完整块块均值低于 μ_ref"
+                   f"（{mu_ref:+.2f}pp）→ 按协议仅限缩提示，退役须经济下限判据（连续 2 独立块净 CI<0 或破地板）")
+    if n_all >= block and last and np.isfinite(last.get("ci_hi")) and last["ci_hi"] < 0:
+        out.append(f"**⚠️ 衰退预警（块级·聚类）**: 最近块 {last['label']} 净超额聚类 CI 上限 {_fmt(last['ci_hi'], plus=True)} < 0 → 进入 watch")
     elif last and np.isfinite(last.get("ci_lo")) and last["ci_lo"] > 0:
-        out.append(f"**健康**: 最近块 {last['label']} 超额 CI 下限 {_fmt(last['ci_lo'], plus=True)} > 0")
+        out.append(f"**健康**: 最近块 {last['label']} 净超额聚类 CI 下限 {_fmt(last['ci_lo'], plus=True)} > 0")
     elif last and np.isfinite(last.get("ci_lo")):
-        out.append(f"**证据不足（非衰退）**: 最近块 {last['label']} CI 跨零，继续积累")
+        out.append(f"**证据不足（非衰退）**: 最近块 {last['label']} 聚类 CI 跨零，继续积累")
     return out
 
 
@@ -270,8 +330,9 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--n-baseline", type=int, default=300, help="每候选时点的基线采样数")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--all", action="store_true",
-                        help="用积累 csv（forward_replay_returns.csv）全部候选做验证（前向影子到期验证用）")
+    parser.add_argument("--mu-ref", type=float, default=0.30,
+                        help="CUSUM v2 参照预期净超额（pp，默认 +0.30 经济下限；冻结时登记不得事后挑值）")
+    parser.add_argument("--all", action="store_true",                        help="用积累 csv（forward_replay_returns.csv）全部候选做验证（前向影子到期验证用）")
     args = parser.parse_args()
 
     if args.all:
@@ -413,28 +474,56 @@ def main() -> None:
         merged.to_csv(OUT_CSV, index=False)
         print(f"[109] 收益累计写入 {OUT_CSV}（累计 {len(merged)} 行）")
 
-    # 基线：同一时点随机 symbols 横截面（去重候选时点）
+    # 法庭报告用积累全量（默认模式也评全书，不只当天 1 笔）
+    if args.all:
+        court = cand.copy()
+    elif merged is not None:
+        court = merged.copy()
+    else:
+        court = cand.copy()
+    court = court.copy()
+    court["timestamp"] = pd.to_numeric(
+        court["timestamp_ms"] if "timestamp_ms" in court.columns else court.get("timestamp"),
+        errors="coerce")
+    court = court[court["timestamp"].notna()].copy()
+    court_fwd = court
+    if "score_vol" not in court_fwd.columns:
+        court_fwd["score_vol"] = np.nan
+    source_label = (
+        f"{OUT_CSV.name}（法庭全量 {len(court_fwd)} 行"
+        + ("" if args.all else f"；本日扫描 {len(cand)}")
+        + "）"
+    )
+
+    # 基线：积累全书每个时点的横截面（去重候选时点）
     rng = np.random.default_rng(args.seed)
-    unique_ts = np.unique(ev_ts)
+    court_ts = court_fwd["timestamp"].to_numpy(dtype=np.int64)
+    unique_ts = np.unique(court_ts) if len(court_ts) else np.array([], dtype=np.int64)
     base_events = []
     for ts in unique_ts:
         n = max(args.n_baseline, 1)
         syms = rng.choice(sorted(universe), size=n, replace=True)
         base_events.append(_event_frame(syms.tolist(), np.full(n, ts)))
-    base_fwd = forward_for_events(tables, pd.concat(base_events, ignore_index=True))
+    if base_events:
+        base_fwd = forward_for_events(tables, pd.concat(base_events, ignore_index=True))
+    else:
+        base_fwd = pd.DataFrame(columns=["timestamp", "symbol"] + [f"ret_{h}h" for h in HORIZONS])
 
     # 汇总 + bootstrap
+    trigs = (court_fwd["trigger"].dropna().astype(str).unique().tolist()
+             if "trigger" in court_fwd.columns else [])
     lines: list[str] = []
     lines.append("# AlphaHive V3 前向影子收益复核\n")
     lines.append(f"- 生成: {pd.Timestamp.now(tz='Asia/Shanghai'):%Y-%m-%d %H:%M 北京时间}")
-    lines.append(f"- 候选源: {source_label}，trigger={cand['trigger'].dropna().unique().tolist()}）")
+    lines.append(f"- 候选源: {source_label}，trigger={trigs}")
     lines.append(f"- 基线: 候选时点 {len(unique_ts)} 个，每时点随机 {args.n_baseline} 个 universe symbol 横截面")
-    lines.append(f"- 样本不足时 verdict=PENDING（CI 宽，待积累）\n")
+    lines.append("- **法庭口径=积累全书**（默认任务不再只评当天扫描）。s001 看 wash_cvd 子集。")
+    lines.append("- 样本不足时 verdict=PENDING（CI 宽，待积累）\n")
 
     verdicts = []
     for h in HORIZONS:
         col = f"ret_{h}h"
-        e = pd.to_numeric(cand_fwd[col], errors="coerce").to_numpy(dtype=float)
+        e = pd.to_numeric(court_fwd[col], errors="coerce").to_numpy(dtype=float)
         b = pd.to_numeric(base_fwd[col], errors="coerce").to_numpy(dtype=float)
         n_e = int(np.isfinite(e).sum())
         if n_e == 0:
@@ -446,7 +535,8 @@ def main() -> None:
         es = summarize(e, "candidate", h)
         bs = summarize(b, "baseline", h)
         # verdict：均值差 CI 下限 > 0 且基线充分 → GO；样本太少 → PENDING
-        if n_e < 10 or len(b) < 100:
+        # 混合 trigger 的全书 CI 只作日记；n<30 强制 PENDING，避免 10 笔 cvd_bear 喊 NO_GO
+        if n_e < 30 or len(b) < 100:
             verdict = "PENDING"
         elif boot["ci_lo"] > 0:
             verdict = "GO"
@@ -462,25 +552,50 @@ def main() -> None:
             lines.append(f"| {s['group']} | {s['n']} | {s['mean_pct']:.2f} | {s['median_pct']:.2f} | {s['winrate']*100:.0f} |")
         lines.append(f"\n超额（事件−基线）均值 = {boot['mean_diff']:+.2f}%  "
                      f"bootstrap 95% CI [{boot['ci_lo']:+.2f}, {boot['ci_hi']:+.2f}]")
-        if n_e < 10 or len(b) < 100:
-            lines.append(f"\n> ⚠️ 样本不足（事件 n={n_e}，基线 n={len(b)}）→ PENDING，继续积累前向影子。")
+        if n_e < 30 or len(b) < 100:
+            lines.append(f"\n> ⚠️ 样本不足（事件 n={n_e}，基线 n={len(b)}，门槛 30）→ PENDING，继续积累前向影子。")
 
     lines.append(f"\n## Verdict 汇总\n\n{' | '.join(verdicts)}\n")
 
     # 连续分数前向验证段（2026-08-09，描述性不参与 verdict）
-    lines.extend(score_vol_report(cand_fwd, seed=args.seed))
+    lines.extend(score_vol_report(court_fwd, seed=args.seed))
 
-    # Decay 监测（EDGE_LEDGER 配套；--all 全量时才有统计意义，默认模式也输出观察段）
-    lines.extend(decay_monitor(cand_fwd, base_fwd["ret_24h"].to_numpy() if not base_fwd.empty else np.array([]),
-                               seed=args.seed))
+    # Decay 监测（EDGE_LEDGER 配套；现对积累全书；v2 口径：asof 基线 + 聚类 CI + μ_ref 参照）
+    lines.extend(decay_monitor(
+        court_fwd,
+        base_fwd["ret_24h"].to_numpy() if not base_fwd.empty else np.array([]),
+        seed=args.seed,
+        base_ts=(base_fwd["timestamp"].to_numpy(dtype=np.int64)
+                 if (not base_fwd.empty and "timestamp" in base_fwd.columns) else None),
+        mu_ref=args.mu_ref,
+    ))
+
+    # 按 trigger 分账：s001 法庭只认 wash_cvd
+    if "trigger" in court_fwd.columns and "ret_24h" in court_fwd.columns:
+        lines.append("\n## 按 trigger 分账（24h；s001 法庭 = wash_cvd）\n")
+        lines.append("| trigger | n(有24h) | 均值% | 中位% | 胜率% |")
+        lines.append("|---|---:|---:|---:|---:|")
+        for tname, g in court_fwd.groupby(court_fwd["trigger"].astype(str), sort=False):
+            r = pd.to_numeric(g["ret_24h"], errors="coerce")
+            r = r[np.isfinite(r)]
+            if len(r) == 0:
+                lines.append(f"| {tname} | 0 | - | - | - |")
+            else:
+                lines.append(
+                    f"| {tname} | {len(r)} | {float(r.mean()):+.2f} | "
+                    f"{float(r.median()):+.2f} | {100 * float((r > 0).mean()):.0f} |")
+        n_wash = int((court_fwd["trigger"].astype(str) == "wash_cvd").sum())
+        lines.append(f"\n> wash_cvd n={n_wash}（30 事件预警块只计此列；cvd_bear 是弱定义对照）。")
+
     OUT_MD.parent.mkdir(parents=True, exist_ok=True)
     OUT_MD.write_text("\n".join(lines), encoding="utf-8")
     print(f"[109] wrote {OUT_MD}")
     print(f"[109] verdict: {' | '.join(verdicts)}")
 
     # 控制台明细
-    print("\n候选 forward 收益：")
-    show = cand_fwd[["symbol", "timestamp"] + [f"ret_{h}h" for h in HORIZONS]].copy()
+    print("\n候选 forward 收益（法庭全书）：")
+    cols = [c for c in ["trigger", "symbol", "timestamp"] + [f"ret_{h}h" for h in HORIZONS] if c in court_fwd.columns]
+    show = court_fwd[cols].copy()
     show["timestamp"] = pd.to_datetime(show["timestamp"], unit="ms", utc=True)
     print(show.to_string(index=False))
 

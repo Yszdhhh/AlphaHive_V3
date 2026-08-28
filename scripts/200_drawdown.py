@@ -28,7 +28,15 @@ sys.path.insert(0, str(PROJECT_ROOT))
 REPORTS = PROJECT_ROOT / "reports"
 OUT_PNG = REPORTS / "dashboard" / "drawdown.png"
 OUT_MD = REPORTS / "drawdown_stats.md"
-ACCOUNTS = {"A": "统计口径", "B": "风控口径", "C": "4h确认", "D": "新币×确认"}
+ACCOUNTS = {
+    "A": "混合日记",
+    "B": "风控",
+    "C": "4h确认168h",
+    "A_wash": "A仅wash法庭",
+    "C_path72": "path_eff·wash（新）",
+    "D_forward": "新币前向（新）",
+    "D": "新币回填(非前向)",
+}
 
 
 def drawdown_series(equity: pd.Series) -> pd.Series:
@@ -92,11 +100,13 @@ def main() -> int:
              "|---|---|---:|---:|---:|---:|---:|---:|"]
     for ax, (acct, name) in zip(axes, ACCOUNTS.items()):
         eq = load_equity(acct)
-        if eq is None or len(eq) < 2:
+        if eq is None or len(eq) < 1:
             lines.append(f"| {acct} {name} | - | - | - | - | - | - | - |")
             ax.set_title(f"账户 {acct}（{name}）：无数据")
             ax.axis("off")
             continue
+        if len(eq) < 2:
+            eq = pd.concat([eq, eq], ignore_index=True)
         dd = drawdown_series(eq)
         st = drawdown_stats(eq)
         ax.fill_between(dd.index, dd.to_numpy(), 0, color="#c5604a", alpha=0.55, linewidth=0)

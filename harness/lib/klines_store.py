@@ -35,11 +35,33 @@ def resolve_path(symbol: str, source: Source = "auto") -> Path:
         return raw
     if source == "coinglass":
         return cg
-    # auto: longest / freshest preference history > raw > cg
-    for p in (hist, raw, cg):
-        if p.exists():
-            return p
+    # auto: 在仍存在的源里取最后一根 bar 最新的（硬链断开时 history 可能停在上周）
+    if source == "auto":
+        ranked = []
+        for p in (hist, raw, cg):
+            ts = _last_open_time(p)
+            if ts >= 0:
+                ranked.append((ts, p))
+        if ranked:
+            ranked.sort(key=lambda x: x[0], reverse=True)
+            return ranked[0][1]
+        raise FileNotFoundError(f"no klines for {sym} under history/raw/coinglass")
     raise FileNotFoundError(f"no klines for {sym} under history/raw/coinglass")
+
+
+def _last_open_time(path: Path) -> float:
+    """文件最后一根 open_time（ms）；读失败或不存在 → -1。"""
+    if not path.exists():
+        return -1.0
+    try:
+        df = pd.read_parquet(path)
+    except Exception:  # noqa: BLE001
+        return -1.0
+    col = next((c for c in ("open_time", "t", "time") if c in df.columns), None)
+    if col is None:
+        return -1.0
+    last = pd.to_numeric(df[col], errors="coerce").max()
+    return float(last) if pd.notna(last) else -1.0
 
 
 def _normalize(df: pd.DataFrame) -> pd.DataFrame:

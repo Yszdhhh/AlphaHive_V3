@@ -33,6 +33,13 @@ def _table(n: int, vals) -> pd.DataFrame:
     return pd.DataFrame({"close": np.asarray(vals, dtype=float)}, index=pd.Index(ts))
 
 
+def test_binance_root_from_registry():
+    m = _load()
+    from pathlib import Path
+    from harness.lib.data_registry import paths
+    assert m.BINANCE_ROOT == Path(str(paths.binance_free.raw_1h))
+
+
 def test_forward_returns_known_values():
     m = _load()
     n = 200

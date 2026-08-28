@@ -1,7 +1,8 @@
 # AlphaHive V3 交接提示词（2026-08-11）
 
+> **2026-08-13**：现行日链与禁区见 [`CURRENT.md`](CURRENT.md)。本文件保留 08-11 任务表，但账户口径已分账（wash vs cvd_bear；D 回填/前向拆开）。冲突以 `CURRENT.md` + 代码为准。
+>
 > 供其他 agent 接手本项目的完整上下文。项目目录：`G:\Quant test\AlphaHive_V3`（私有库 Yszdhhh/AlphaHive_V3，push 已获 Owner 批准）。
-> 最新 commit：`af08665`（515 pytest + 19 subtests 全绿）。本文件与 `memory://root`（OMP 记忆）互为印证，冲突时以本文件+仓库现状为准。
 
 ## 1. 快速启动
 

@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AlphaHive 日看板</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:1080px;margin:24px auto;padding:0 16px;
+background:#111;color:#e8e6e1}
+h1,h2{font-weight:600} a{color:#8ec8ff}
+table{border-collapse:collapse;width:100%;font-size:14px}
+th,td{border:1px solid #444;padding:6px 8px;text-align:left}
+th{background:#1c1c1c}
+.note{color:#e8b86d}
+.bad{color:#f07178}
+img{max-width:100%;background:#fff;border:1px solid #333}
+.kpi{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}
+.kpi div{background:#1a1a1a;border:1px solid #333;padding:10px 14px;min-width:140px}
+</style></head><body>
+<h1>AlphaHive 日看板</h1>
+<p>生成 2026-08-28 09:10 北京时间 · 静态页，无需服务 ·
+s001 法庭只看 <b>wash_cvd</b></p>
+<div class="kpi">
+<div>前向事件<br><b>75</b>（wash 10 / bear 65）</div>
+<div>wash 24h 均<br><b>-2.09%</b></div>
+<div>A 混合<br><b>$9041</b></div>
+<div>B 风控<br><b>$8744</b></div>
+<div>C 确认<br><b>$8448</b></div>
+<div>A·wash<br><b>$9691</b></div>
+<div>C_path72 新<br><b>$9793</b></div>
+<div>D 前向 新<br><b>38 笔 $+1286</b></div>
+<div>199 意外过期<br><b>1</b></div>
+</div>
+<p class="note">D 回填 280 笔净值 $16071 — 灰虚线，非前向。</p>
+<h2>净值 / BTC / 宏观</h2>
+<p><img src="dashboard.png" alt="dashboard"></p>
+<h2>回撤</h2>
+<p><img src="drawdown.png" alt="drawdown"></p>
+<h2>前向事件（最近）</h2>
+<table><thead><tr><th>trigger</th><th>symbol</th><th>UTC</th><th>ret_24h%</th></tr></thead>
+<tbody><tr><td>cvd_bear_divergence</td><td>PENGUUSDT</td><td>08-26 21:00</td><td>+4.79</td></tr><tr><td>cvd_bear_divergence</td><td>ARBUSDT</td><td>08-26 21:00</td><td>+1.98</td></tr><tr><td>cvd_bear_divergence</td><td>XPLUSDT</td><td>08-26 21:00</td><td>+4.70</td></tr><tr><td>wash_cvd</td><td>POLUSDT</td><td>08-26 21:00</td><td>+1.27</td></tr><tr><td>cvd_bear_divergence</td><td>LDOUSDT</td><td>08-26 21:00</td><td>+4.57</td></tr><tr><td>cvd_bear_divergence</td><td>FFUSDT</td><td>08-26 21:00</td><td>-6.47</td></tr><tr><td>cvd_bear_divergence</td><td>ENAUSDT</td><td>08-26 21:00</td><td>+22.77</td></tr><tr><td>cvd_bear_divergence</td><td>CRVUSDT</td><td>08-25 21:00</td><td>-2.04</td></tr><tr><td>cvd_bear_divergence</td><td>VIRTUALUSDT</td><td>08-25 21:00</td><td>-2.23</td></tr><tr><td>cvd_bear_divergence</td><td>TRUMPUSDT</td><td>08-25 21:00</td><td>+0.27</td></tr><tr><td>cvd_bear_divergence</td><td>SUIUSDT</td><td>08-25 21:00</td><td>-2.28</td></tr><tr><td>cvd_bear_divergence</td><td>FILUSDT</td><td>08-25 21:00</td><td>-1.85</td></tr></tbody></table>
+<p><a href="../data_health.md">data_health.md</a> ·
+<a href="../paper_trade_report.md">paper_trade_report.md</a> ·
+<a href="../forward_replay_report.md">forward_replay_report.md</a></p>
+</body></html>

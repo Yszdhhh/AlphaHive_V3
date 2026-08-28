@@ -169,7 +169,8 @@ def main() -> int:
     for sym, g in events.groupby("symbol", sort=False):
         fwd.append(forward_stats(ctxs[sym], g.copy(), horizons=(HORIZON,)))
     ev = pd.concat(fwd, ignore_index=True) if fwd else events
-    y = pd.to_numeric(ev[f"ret_{HORIZON}h"], errors="coerce") - 0.27  # 成本后
+    from harness.lib.cost_model import stat_anchor
+    y = pd.to_numeric(ev[f"ret_{HORIZON}h"], errors="coerce") - stat_anchor(pct_points=True)  # 成本后（cost_model 宪法锚）
     ev_day = pd.to_datetime(ev["timestamp"], unit="ms", utc=True).dt.floor("D")
 
     # 事件宽表（grok B 项）
@@ -225,8 +226,11 @@ def main() -> int:
               f"覆盖 {cov:.0%} 两段 {s22:+.2f}%/{s24:+.2f}%")
 
     lines += ["\n## 解读（只作描述）\n",
-              "- IC>0.03 且 uplift 单调到饱和 + 两段同号 → 值得进 S1 挑战者（冻结一次 holdout）；",
-              "- 覆盖 <30% → 降级窄域观察；两段反号 → 概念族弱，记台账后关闭。",
+              "- IC>0.03 且 uplift 单调到饱和 → 值得进 S1 挑战者（冻结一次 holdout）；",
+              "- 覆盖 <30% → 降级窄域观察；",
+              "- **两段一致性列 = 不计分参考**（Owner 决议 3(c)，2026-08-22）：第二段（2024-26）"
+              "与 S1 holdout（事件末尾 20%，基本落 2025-26）时段重叠，参与晋升/关闭判据会在选择阶段污染 "
+              "holdout——该列只作稳健性描述，反号不构成关闭依据。",
               "- 本报告不授予任何历史结论；最终确认只认前向影子（109/143 事件块）。"]
     out_md = REPORTS / f"sandbox_{family}.md"
     out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")

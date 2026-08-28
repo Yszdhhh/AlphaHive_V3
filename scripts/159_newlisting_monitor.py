@@ -25,9 +25,11 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from harness.lib.data_registry import paths
+
 REPORTS = PROJECT_ROOT / "reports"
 OUT_CSV = REPORTS / "newlisting_candidates.csv"
-BINANCE_ROOT = Path(r"C:\Users\10639\Desktop\加密\binance_free_db\raw_1h")
+BINANCE_ROOT = Path(str(paths.binance_free.raw_1h))
 RAW_DIR = PROJECT_ROOT / "data" / "newlisting_raw"
 EXCHANGE_URL = "https://fapi.binance.com/fapi/v1/exchangeInfo"
 KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
@@ -106,7 +108,7 @@ def fetch_new_pool() -> dict[str, int]:
 
 def btc_daily() -> pd.Series:
     """BTC 日线（coinglass 历史 + binance_free_db 前向拼接）→ Mayer Multiple 日序列。"""
-    COINGLASS_ROOT = Path(r"C:\Users\10639\Desktop\🔒 加密资产\coinglass_db\raw_1h")
+    COINGLASS_ROOT = Path(str(paths.coinglass.raw_1h))
     closes: dict = {}
     for root in [COINGLASS_ROOT / "klines", BINANCE_ROOT / "klines"]:
         p = root / "BTCUSDT.parquet"

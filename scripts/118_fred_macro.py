@@ -157,17 +157,31 @@ def main() -> None:
     comb.to_parquet(MACRO_ROOT / "TREASURY.parquet")
     summary.append(("TREASURY", "美债收益率曲线", len(comb), f"append={len(comb) - len(tr_old) if not tr_old.empty else len(comb)}"))
 
-    # 3) 黄金（yfinance）
-    gold_p = MACRO_ROOT / "GOLD.parquet"
-    last_ex = None
-    if not args.force and gold_p.exists():
-        last_ex = pd.DatetimeIndex(pd.read_parquet(gold_p).index).max()
-    g = fetch_gold_yfinance(None if args.force else last_ex)
-    if not args.force and gold_p.exists():
-        g = merge_series(gold_p, g)
-    n_old_g = len(pd.read_parquet(gold_p)) if gold_p.exists() and not args.force else 0
-    write_close(gold_p, g)
-    summary.append(("GOLD", "COMEX黄金期货", len(g), f"append={len(g) - n_old_g}"))
+    # 3) DXY / VIX_SYNTH 合成刷新（先于 yfinance：黄金抖了也不能再把环境层掐掉）
+    try:
+        import subprocess
+        r = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "scripts" / "235_macro_synth_refresh.py")],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=300)
+        tail = "\n".join((r.stdout or "").splitlines()[-3:])
+        print(f"[118] 235 DXY/VIX_SYNTH: exit={r.returncode}\n{tail}")
+    except Exception as exc:  # noqa: BLE001
+        print(f"[118] 235 调用失败（不阻塞主刷新）: {exc}")
+
+    # 4) 黄金（yfinance）——外部源常抖；失败不阻断 FRED 主链 / 235（今早 Macro_Refresh=1 根因）
+    try:
+        gold_p = MACRO_ROOT / "GOLD.parquet"
+        last_ex = None
+        if not args.force and gold_p.exists():
+            last_ex = pd.DatetimeIndex(pd.read_parquet(gold_p).index).max()
+        g = fetch_gold_yfinance(None if args.force else last_ex)
+        if not args.force and gold_p.exists():
+            g = merge_series(gold_p, g)
+        n_old_g = len(pd.read_parquet(gold_p)) if gold_p.exists() and not args.force else 0
+        write_close(gold_p, g)
+        summary.append(("GOLD", "COMEX黄金期货", len(g), f"append={len(g) - n_old_g}"))
+    except Exception as exc:  # noqa: BLE001
+        print(f"[118] GOLD 刷新失败（不阻塞）: {exc}")
+        summary.append(("GOLD", "COMEX黄金期货", 0, f"FAIL {exc}"))
 
     print(f"[118] 宏观数据刷新完成（FRED key 已配置）")
     for key, name, n, extra in summary:

@@ -32,6 +32,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from harness.lib.event_study import forward_stats  # noqa: E402
 from harness.lib.factor_funnel import capped_hinge, log_ratio_form  # noqa: E402
+from harness.lib.cost_model import stat_anchor  # noqa: E402
 
 _spec = importlib.util.spec_from_file_location(
     "m113", str(PROJECT_ROOT / "scripts" / "113_washout_settle_study.py"))
@@ -86,11 +87,46 @@ def main() -> int:
     for sym, g in events.groupby("symbol", sort=False):
         fwd.append(forward_stats(ctxs[sym], g.copy(), horizons=(HORIZON,)))
     ev = pd.concat(fwd, ignore_index=True) if fwd else events
-    y = pd.to_numeric(ev[f"ret_{HORIZON}h"], errors="coerce") - 0.27
+    y = pd.to_numeric(ev[f"ret_{HORIZON}h"], errors="coerce") - stat_anchor(pct_points=True)  # 成本后（cost_model 宪法锚）
     ev["raw"] = raw.to_numpy()
     ev["y"] = y
     ev = ev.dropna(subset=["raw", "y"]).sort_values("timestamp").reset_index(drop=True)
     print(f"事件（有 raw+y）: {len(ev)}")
+
+    # v2 基线（Owner 决议 2，2026-08-22）：每事件时点抽 50 个随机 universe symbol 的前向
+    # 收益作横截面基线——冻结判据从"高组绝对均值>0"改为"高组净超额 CI>0"，与 S2 同源，
+    # 堵住 crypto beta 漂移顶替因子增量的通道。
+    universe = m113.load_universe_symbols()
+    rng_base = np.random.default_rng(SEED + 7)
+    base_parts = []
+    for ts in np.unique(ev["timestamp"].to_numpy(dtype=np.int64)):
+        syms = rng_base.choice(sorted(universe), size=50, replace=True)
+        base_parts.append(pd.DataFrame({"symbol": syms.tolist(), "timestamp": np.full(50, ts)}))
+    base_ev = pd.concat(base_parts, ignore_index=True)
+    bparts = []
+    for sym, g in base_ev.groupby("symbol", sort=False):
+        t = ctxs.get(sym)
+        if t is None:
+            continue
+        bf = forward_stats(t, g.copy(), horizons=(HORIZON,))
+        bf["symbol"] = sym
+        bparts.append(bf)
+    base = pd.concat(bparts, ignore_index=True) if bparts else pd.DataFrame()
+    base_ret = pd.to_numeric(base["ret_24h"], errors="coerce").to_numpy(dtype=float) if len(base) else np.array([])
+    base_ts = pd.to_numeric(base["timestamp"], errors="coerce").to_numpy(dtype=float) if len(base) else np.array([])
+    ok = np.isfinite(base_ret) & np.isfinite(base_ts)
+    b_ord = np.sort(base_ts[ok], kind="stable")
+    b_val = base_ret[ok][np.argsort(base_ts[ok], kind="stable")]
+    csum = np.concatenate([[0.0], np.cumsum(np.where(np.isfinite(b_val), b_val, 0.0))])
+    cnt = np.arange(0, len(b_val) + 1)
+
+    def _asof_base(ts_arr: np.ndarray) -> np.ndarray:
+        pos = np.searchsorted(b_ord, ts_arr, side="right")
+        n_i = cnt[pos]
+        s_i = csum[pos]
+        return np.where(n_i > 0, s_i / np.maximum(n_i, 1), np.nan)
+
+    print(f"基线样本: {len(b_val)}（随机横截面 n=50/时点）")
 
     # 时间切分（按事件时间，非打乱）
     n = len(ev)
@@ -114,7 +150,7 @@ def main() -> int:
     chosen = max(scores, key=lambda k: scores[k][0] if np.isfinite(scores[k][0]) else -9)
     print(f"→ 选中形态: {chosen}")
 
-    # holdout 只评估一次
+    # holdout 只评估一次（v2 口径，Owner 决议 2）
     if chosen == "capped_hinge(1,2)":
         hf = capped_hinge(hold["raw"], 1.0, 2.0)
     else:
@@ -124,14 +160,19 @@ def main() -> int:
     hi_m, lo_m = hv["f"] >= hmed, hv["f"] < hmed
     hi_y, lo_y = hv.loc[hi_m, "y"].to_numpy(), hv.loc[lo_m, "y"].to_numpy()
     uplift = float(hi_y.mean() - lo_y.mean())
-    point, lo, hi = cluster_ci(hi_y, hv.loc[hi_m, "ts"].to_numpy())
+    # v2 主判据：高组净超额（相对 asof 随机基线）的 6h 聚类 CI——与 S2 判决对象同源
+    h_ts = hv.loc[hi_m, "ts"].to_numpy(dtype=np.int64)
+    ex_hi = hi_y - _asof_base(h_ts)
+    keep = np.isfinite(ex_hi)
+    point, lo, hi = cluster_ci(ex_hi[keep], h_ts[keep])
+    n_ex = int(keep.sum())
     n_h = len(hv)
     ic_h = float(hv["f"].corr(hv["y"], method="spearman"))
-    verdict = "样本不足" if n_h < MIN_HOLDOUT else (
+    verdict = "样本不足" if (n_h < MIN_HOLDOUT or n_ex < MIN_HOLDOUT) else (
         "FROZEN_CANDIDATE" if (lo > 0 and np.sign(point) == np.sign(scores[chosen][1])) else
         "NO_GO/UNDERPOWERED")
     print(f"  holdout {chosen}: IC {ic_h:+.3f} uplift {uplift:+.2f}% "
-          f"聚类CI [{lo:+.2f}, {hi:+.2f}] n={n_h} → {verdict}")
+          f"净超额 {point:+.2f}% 聚类CI [{lo:+.2f}, {hi:+.2f}] n={n_ex}/{n_h} → {verdict}")
 
     lines = [f"# S1 挑战者：{args.family} 冻结（214，一次时间 holdout）\n",
              f"- family：{args.family} | 生成：{datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}",
@@ -142,10 +183,14 @@ def main() -> int:
              "|---|---|---:|---:|"]
     for fname, (ic, up, nn) in scores.items():
         lines.append(f"| {fname} | {ic:+.3f} | {up:+.2f}% | {nn} |")
-    lines += ["\n## holdout 一次评估（选中形态）\n",
-              f"| 形态 | IC | uplift | 6h 聚类 CI | n | 判定 |",
-              "|---|---|---:|---:|---:|---|",
-              f"| {chosen} | {ic_h:+.3f} | {uplift:+.2f}% | [{lo:+.2f}, {hi:+.2f}] | {n_h} | **{verdict}** |",
+    lines += ["\n## holdout 一次评估（选中形态，v2 净超额口径）\n",
+              f"| 形态 | IC | uplift(参考) | 高组净超额 | 净超额 6h 聚类 CI（主判据） | n | 判定 |",
+              "|---|---|---:|---:|---:|---:|---|",
+              f"| {chosen} | {ic_h:+.3f} | {uplift:+.2f}% | {point:+.2f}% | [{lo:+.2f}, {hi:+.2f}] | {n_ex}/{n_h} | **{verdict}** |",
+              "\n> v2 口径说明（Owner 决议 2，2026-08-22）：主判据 = 高组相对随机横截面基线"
+              "（asof，50 symbol/时点）的净超额聚类 CI 下限 > 0——与 S2 前向判决同源；"
+              "uplift（高−低配对差）降为参考列。同模板存量 s018/E33 按机械规则回溯复评："
+              "复评不过 → 一律降 shadow-review 无例外。",
               "\n## 冻结提案\n",
               f"- family：{args.family} | 形态：{chosen}",
               f"- forward_start：{'待 Owner 签批激活时取部署后首个完整 1h bar' if verdict == 'FROZEN_CANDIDATE' else '不适用'}",

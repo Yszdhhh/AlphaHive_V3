@@ -10,7 +10,7 @@
 | 观测 | 199 健康；220 覆盖 |
 | 编排 | **224 周同步一键** |
 | 读源 | klines_store；108 改 data_registry |
-| 可视化 | 223 K 线 CSV/PNG |
+| 可视化 | 223 K 线；174 `reports/dashboard/index.html`（静态，D 回填不进主图） |
 | 治理 | A 决策、s017 观察、s018 停；gitignore 放大缓存 |
 
 ## 建议周节奏
@@ -23,10 +23,10 @@
 
 ## 仍可选（未强制）
 
-- 旧研究脚本（105/113…）批量改 registry（非前向关键路径）
-- harness/runs 归档脚本
 - Windows 计划任务注册 224（需 Owner 本机确认）
-- git push（本地可能 ahead）
+- 旧研究脚本批量改 registry（非前向关键路径）
+- harness/runs 归档
+- 复活 alpha_hive FastAPI cockpit（Owner 已搁置交互看板）
 
 ## 不做什么
 

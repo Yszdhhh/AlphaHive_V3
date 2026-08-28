@@ -217,26 +217,59 @@ def bootstrap_ci(
     n_boot: int = 1000,
     alpha: float = 0.05,
     seed: int = 0,
+    event_ts: np.ndarray | None = None,
+    cluster_hours: int = 6,
 ) -> dict:
-    """重采样差异（事件均值 − 基线均值）的置信区间。返回 dict。"""
+    """重采样差异（事件均值 − 基线均值）的置信区间。返回 dict。
+
+    聚类模式（M1，2026-08-22）：提供 event_ts 时按 6h 时点桶整桶重采样（桶内事件
+    随原组合保留），修正事件同期相关（同日簇/共同市场状态）导致的名义 CI 覆盖不足
+    （QUANT_METHODOLOGY §3 自认未 cluster 时 CI 偏窄）。基线保持 i.i.d.（横截面
+    按日采样近似独立）。簇数 <10 时聚类不可靠 → 自动回退 i.i.d. 并在返回值标注。
+    """
     e = np.asarray(event_rets, dtype=float)
     b = np.asarray(baseline_rets, dtype=float)
     e = e[np.isfinite(e)]
     b = b[np.isfinite(b)]
     if len(e) == 0 or len(b) == 0:
-        return {"mean_diff": np.nan, "ci_lo": np.nan, "ci_hi": np.nan, "n_event": len(e), "n_baseline": len(b)}
+        return {"mean_diff": np.nan, "ci_lo": np.nan, "ci_hi": np.nan, "n_event": len(e),
+                "n_baseline": len(b), "mode": "iid", "n_clusters": 0}
     rng = np.random.default_rng(seed)
+
+    buckets: list[np.ndarray] | None = None
+    if event_ts is not None:
+        ts = np.asarray(event_ts, dtype=float)
+        ts = ts[np.isfinite(np.asarray(event_rets, dtype=float))]
+        if len(ts) == len(e):
+            keys = (ts // (cluster_hours * 3_600_000)).astype(np.int64)
+            groups = pd.Series(e).groupby(keys).groups
+            buckets = [e[idx.to_numpy()] for idx in groups.values()]
+            if len(buckets) < 10:
+                buckets = None  # 簇数过少，聚类退化 → 回退 i.i.d.
+
     diffs = np.empty(n_boot)
-    for i in range(n_boot):
-        es = rng.choice(e, size=len(e), replace=True)
-        bs = rng.choice(b, size=len(b), replace=True)
-        diffs[i] = np.mean(es) - np.mean(bs)
+    if buckets is not None:
+        nb = len(buckets)
+        for i in range(n_boot):
+            pick = rng.integers(0, nb, size=nb)
+            es = np.concatenate([buckets[k] for k in pick])
+            bs = rng.choice(b, size=len(b), replace=True)
+            diffs[i] = np.mean(es) - np.mean(bs)
+        mode = "cluster"
+    else:
+        for i in range(n_boot):
+            es = rng.choice(e, size=len(e), replace=True)
+            bs = rng.choice(b, size=len(b), replace=True)
+            diffs[i] = np.mean(es) - np.mean(bs)
+        mode = "iid"
     return {
         "mean_diff": float(np.mean(e) - np.mean(b)),
         "ci_lo": float(np.quantile(diffs, alpha / 2)),
         "ci_hi": float(np.quantile(diffs, 1 - alpha / 2)),
         "n_event": len(e),
         "n_baseline": len(b),
+        "mode": mode,
+        "n_clusters": (len(buckets) if buckets is not None else 0),
     }
 
 

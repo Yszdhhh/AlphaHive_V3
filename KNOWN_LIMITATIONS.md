@@ -17,6 +17,13 @@
 - **限制**：IMN 与杠杆阶梯**参数变更历史**尚未系统回填（`parameter_change_log` 为空）→ 跨期横比 funding 仍可能错位。
 - 审计报告：`reports/funding_semantics_audit.md`（脚本 170）。不得将审计通过解释为 s005 方向 edge 复活。
 
+## 前向扫描与纸面分账（2026-08-13）
+
+- 108 默认只看特征表 **最后一根 bar**（计划任务每日一次）。历史研究是逐小时全历史扫描。前向到样率低于历史，不是自动衰退。
+- 108 **现已执行** YAML `cooldown_hours`（对照 `forward_replay_returns.csv`）。此前 ONDO 曾 24h 内连打 4 次。
+- 纸面 A/B/C 会同时记下 `cvd_bear`；**s001 法庭只看 wash_cvd**。`C_path72` 对非 wash 记 `SKIP_NOT_WASH`。
+- 账户 D 回填与前向必须分读；回填净值不得当影子成绩。
+
 ## Regime GMM（2026-08-08）
 
 - `harness/lib/regime_gmm.py` 为 2 态对角 GMM（无 sklearn）；171 为 smoke，**未**接入 108/扫描。

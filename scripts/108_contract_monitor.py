@@ -43,8 +43,10 @@ BINANCE_ROOT = Path(str(paths.binance_free.raw_1h))
 RULES_PATH = PROJECT_ROOT / "config" / "contract_anomaly_rules.yaml"
 SUMMARY_PATH = PROJECT_ROOT / "reports" / "event_study_summary.csv"
 OUT_PATH = PROJECT_ROOT / "reports" / "contract_monitor_candidates.csv"
+ACCUM_PATH = PROJECT_ROOT / "reports" / "forward_replay_returns.csv"
 SNAPSHOT_DIR = PROJECT_ROOT / "data" / "raw" / "market_caps"
 BASE_SYMBOLS = ["BTCUSDT", "ETHUSDT", "SOLUSDT"]
+HOUR_MS = 3_600_000
 
 # regime 标注数据源。SP500 停更超过 REGIME_STALE_DAYS → risk_off 判定降级（诚实边界）
 SP500_PATH = Path(str(paths.coinglass.macro)) / "SP500.parquet"
@@ -72,8 +74,11 @@ def load_universe_symbols() -> list[str]:
     import json
 
     with (PROJECT_ROOT / "config" / "universe.json").open("r", encoding="utf-8") as f:
-        universe = json.load(f)["symbols"]
-    return [item["symbol"] for item in universe if item["symbol"] not in BASE_SYMBOLS]
+        data = json.load(f)
+    disabled = set(data.get("disabled_pull_symbols") or [])
+    # 与小时 puller 同口径：股票/商品代币不进日扫描（其 klines 只靠 218 周同步，小时链会陈旧）
+    return [item["symbol"] for item in data["symbols"]
+            if item["symbol"] not in BASE_SYMBOLS and item["symbol"] not in disabled]
 
 
 def load_binance_dims(symbol: str, root: Path) -> dict[str, pd.DataFrame]:
@@ -91,8 +96,11 @@ def load_binance_dims(symbol: str, root: Path) -> dict[str, pd.DataFrame]:
             kl = kl.sort_values("timestamp").drop_duplicates(subset=["timestamp"], keep="last")
             dims["klines"] = kl[["timestamp", "close", "quote_volume"]]
             # 近似 CVD：累计 taker 净买入流量（主动买 - 主动卖）
-            if "taker_buy_quote_vol" in kl.columns:
-                tb = pd.to_numeric(kl["taker_buy_quote_vol"], errors="coerce")
+            # 币安列名 taker_buy_quote_vol；coinglass 对照为 taker_buy_quote_volume
+            tb_col = "taker_buy_quote_vol" if "taker_buy_quote_vol" in kl.columns else (
+                "taker_buy_quote_volume" if "taker_buy_quote_volume" in kl.columns else None)
+            if tb_col is not None:
+                tb = pd.to_numeric(kl[tb_col], errors="coerce")
                 net_flow = (2 * tb - kl["quote_volume"]).fillna(0.0)
                 dims["cvd"] = pd.DataFrame({
                     "timestamp": kl["timestamp"].to_numpy(),
@@ -153,6 +161,43 @@ def latest_trigger_state(ft: pd.DataFrame, rule: dict) -> dict | None:
         "feature": feature,
         "feature_value": float(val),
     }
+
+
+def load_prior_alerts(*extra: pd.DataFrame) -> pd.DataFrame:
+    """冷却对照：已积累前向事件 + 本批已接纳行。按 (trigger, symbol) 取最近 ts。"""
+    parts: list[pd.DataFrame] = []
+    if ACCUM_PATH.exists():
+        try:
+            parts.append(pd.read_csv(ACCUM_PATH))
+        except Exception:  # noqa: BLE001
+            pass
+    for df in extra:
+        if df is not None and len(df):
+            parts.append(df)
+    if not parts:
+        return pd.DataFrame(columns=["trigger", "symbol", "timestamp_ms"])
+    out = pd.concat(parts, ignore_index=True)
+    keep = [c for c in ("trigger", "symbol", "timestamp_ms") if c in out.columns]
+    if len(keep) < 3:
+        return pd.DataFrame(columns=["trigger", "symbol", "timestamp_ms"])
+    out = out[keep].copy()
+    out["timestamp_ms"] = pd.to_numeric(out["timestamp_ms"], errors="coerce")
+    return out.dropna(subset=["timestamp_ms"])
+
+
+def in_cooldown(prior: pd.DataFrame, trigger: str, symbol: str, ts: int,
+                cooldown_h: float) -> bool:
+    """同 trigger+symbol 距上次事件 < cooldown_h → True。同 ts 视为重复，也冷却。"""
+    if prior is None or prior.empty or not cooldown_h or float(cooldown_h) <= 0:
+        return False
+    sub = prior[(prior["trigger"].astype(str) == str(trigger))
+                & (prior["symbol"].astype(str) == str(symbol))]
+    if sub.empty:
+        return False
+    last = float(pd.to_numeric(sub["timestamp_ms"], errors="coerce").max())
+    if not np.isfinite(last):
+        return False
+    return (int(ts) - last) < float(cooldown_h) * HOUR_MS
 
 
 def go_triggers(summary_path: Path, rules: dict) -> list[str]:
@@ -401,6 +446,8 @@ def main() -> None:
     score_spec = load_score_spec()  # 2026-08-09 连续打分标注（未冻结→NA）
 
     rows = []
+    n_cooled = 0
+    prior = load_prior_alerts()
     skipped_dims = set()
     for sym in symbols:
         dims = load_binance_dims(sym, BINANCE_ROOT)
@@ -421,6 +468,10 @@ def main() -> None:
             rule = rules["triggers"][tname]
             hit = latest_trigger_state(ft, rule)
             if hit is None:
+                continue
+            cd_h = float(rule.get("cooldown_hours", 0) or 0)
+            if in_cooldown(prior, tname, sym, int(hit["timestamp"]), cd_h):
+                n_cooled += 1
                 continue
             if mc_res is None or mc_res.suspicious:
                 continue  # MC 未覆盖或漂移 → 跳过
@@ -477,9 +528,14 @@ def main() -> None:
                 "e29_status": eg["status"],
                 "e29_score": eg["score"],
                 "e29_ok": eg["e29_ok"],
-                "source": "CVD_APPROX" if tname == "cvd_bear_divergence" else "COINGLASS_DIM",
-                "notes": ("前向影子（binance_free_db）；CVD 为 klines taker 近似" if tname == "cvd_bear_divergence" else "") + vix_note + e29_note,
+                "source": "CVD_APPROX",
+                "notes": "前向影子（binance_free_db）；CVD 为 klines taker 近似" + vix_note + e29_note,
             })
+            prior = pd.concat(
+                [prior, pd.DataFrame([{"trigger": tname, "symbol": sym,
+                                       "timestamp_ms": int(hit["timestamp"])}])],
+                ignore_index=True,
+            )
 
     if rows:
         df = pd.DataFrame(rows)
@@ -526,14 +582,14 @@ def main() -> None:
             df["crowd_status"] = "NA"
 
         df.to_csv(OUT_PATH, index=False)
-        print(f"[108] 写入 {OUT_PATH}  候选={len(rows)}")
+        print(f"[108] 写入 {OUT_PATH}  候选={len(rows)}  冷却跳过={n_cooled}")
         for _, r in df.iterrows():
             print(f"  {r['trigger']:24s} {r['symbol']:14s} ts={pd.Timestamp(r['timestamp_ms'], unit='ms', tz='UTC'):%m-%d %H:%M} "
                   f"regime={str(r['regime']):12s} feat={float(r['feature_value']):.2f} OI/MC={r['oi_to_mc_ratio'] if pd.notna(r['oi_to_mc_ratio']) else float('nan'):.3f} "
                   f"MC=${float(r['market_cap_usd']):,.0f} 24hVol=${float(r['liquidity_24h_usd']) if pd.notna(r['liquidity_24h_usd']) else 0:,.0f} "
                   f"liq_ok={r['liquidity_ok']} crowd={r.get('crowd_status','NA')} score_vol={r['score_vol'] if r['score_vol'] is not None else 'NA'}")
     else:
-        print(f"[108] 当前无触发候选（扫描 {len(symbols)} symbols）")
+        print(f"[108] 当前无触发候选（扫描 {len(symbols)} symbols，冷却跳过={n_cooled}）")
 
 
 if __name__ == "__main__":

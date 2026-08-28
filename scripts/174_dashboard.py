@@ -1,18 +1,15 @@
-"""174_dashboard.py — 可视化看板 MVP：虚拟交易净值 + BTC 周期 + 宏观面板。
+"""174_dashboard.py — 日看板：净值 + BTC 周期 + 宏观 + 静态 HTML。
 
-OpenBB 集成第一步：本地数据 → matplotlib 图（PNG 输出 reports/dashboard/）。
-后续可把本地数据注册为 OpenBB custom provider（obb 统一调用 + charting）。
-
-面板：
-1. 四账户净值曲线（A 统计 / B 风控 / C 确认 / D 新币）
-2. BTC 价格 + Mayer Multiple（周期状态，164/166 门控依据）
-3. 宏观近 90 天（VIX/SP500，本地 macro parquet）
+每日 09:10 任务。输出 reports/dashboard/dashboard.png 与 index.html。
+不启服务：打开 index.html 即可。不把 D 回填净值当主曲线。
 
 用法：python scripts/174_dashboard.py
 """
 from __future__ import annotations
 
+import html
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import numpy as np
@@ -22,53 +19,205 @@ import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
+plt.rcParams["font.sans-serif"] = ["Microsoft YaHei", "SimHei", "DejaVu Sans"]
+plt.rcParams["axes.unicode_minus"] = False
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from harness.lib.data_registry import health_report, paths  # noqa: E402
+from harness.lib.klines_store import load_klines, to_datetime_index  # noqa: E402
+
+TZ_CN = timezone(timedelta(hours=8))
 REPORTS = PROJECT_ROOT / "reports"
 OUT_DIR = REPORTS / "dashboard"
-MACRO = Path(r"C:\Users\10639\Desktop\🔒 加密资产\coinglass_db\macro")
-COINGLASS = Path(r"C:\Users\10639\Desktop\🔒 加密资产\coinglass_db\raw_1h")
+# 六本账：A/B/C 旧三本 + C_path72 + D 前向；D 回填虚线（非前向）
+EQ_MAIN = [
+    ("A", "paper_equity_A.csv", "A 混合", "#1f77b4", "-"),
+    ("B", "paper_equity_B.csv", "B 风控", "#ff7f0e", "-"),
+    ("C", "paper_equity_C.csv", "C 确认168h", "#2ca02c", "-"),
+    ("A_wash", "paper_equity_A_wash.csv", "A·wash 法庭", "#17becf", "--"),
+    ("C_path72", "paper_equity_C_path72.csv", "C_path72（新）", "#d62728", "-"),
+    ("D_forward", "paper_equity_D_forward.csv", "D 前向（新）", "#9467bd", "-"),
+]
 
 
 def load_equity() -> dict[str, pd.Series]:
     out = {}
-    for name in ["A", "B", "C", "D"]:
-        p = REPORTS / f"paper_equity_{name}.csv"
+    for key, fname, *_rest in EQ_MAIN:
+        p = REPORTS / fname
         if p.exists():
-            s = pd.read_csv(p)["equity"]
-            out[name] = s
+            s = pd.to_numeric(pd.read_csv(p)["equity"], errors="coerce").dropna()
+            if len(s):
+                out[key] = s
     return out
 
 
+def _plot_equity(ax, s: pd.Series, label: str, color: str, ls: str, xmax: int) -> None:
+    y = s.to_numpy()
+    if len(y) <= 1:
+        ax.plot([0, max(xmax - 1, 1)], [float(y[0]), float(y[0])],
+                label=label, color=color, ls=ls, linewidth=2.0 if "新" in label else 1.3)
+        return
+    lw = 2.2 if "新" in label else 1.3
+    ax.plot(range(len(y)), y, label=label, color=color, ls=ls, linewidth=lw)
+
+
 def load_btc() -> tuple[pd.Series, pd.Series]:
-    p = COINGLASS / "klines" / "BTCUSDT.parquet"
-    df = pd.read_parquet(p, columns=["open_time", "close"])
-    ts = pd.to_numeric(df["open_time"], errors="coerce").to_numpy(dtype=np.int64)
-    cl = pd.to_numeric(df["close"], errors="coerce").to_numpy(dtype=float)
-    s = pd.Series(cl, index=pd.to_datetime(ts, unit="ms", utc=True).tz_localize(None).normalize())
-    s = s[~s.index.duplicated(keep="last")].sort_index()
-    daily = s.groupby(s.index).last()
+    df = to_datetime_index(load_klines("BTCUSDT"))
+    daily = df["close"].resample("1D").last().dropna()
+    daily.index = daily.index.tz_localize(None)
     ma200 = daily.rolling(200, min_periods=120).mean()
     mayer = daily / ma200.replace(0, np.nan)
     return daily, mayer
 
 
 def load_macro() -> dict[str, pd.Series]:
-    out = {}
-    for name, fname in [("VIX", "VIX.parquet"), ("SP500", "SP500.parquet")]:
-        p = MACRO / fname
+    out: dict[str, pd.Series] = {}
+    macro_root = Path(str(paths.coinglass.macro))
+    for name, fname in (("VIX", "VIX.parquet"), ("SP500", "SP500.parquet")):
+        p = macro_root / fname
         if not p.exists():
             continue
         try:
             df = pd.read_parquet(p)
-            date_col = "date" if "date" in df.columns else df.columns[0]
-            val_col = [c for c in df.columns if c not in ("date", "index")][0]
-            s = pd.Series(pd.to_numeric(df[val_col], errors="coerce").to_numpy(),
-                          index=pd.to_datetime(df[date_col]))
-            out[name] = s.dropna()
-        except Exception:
+            if isinstance(df.index, pd.DatetimeIndex):
+                val = df["close"] if "close" in df.columns else df.iloc[:, 0]
+                idx = pd.DatetimeIndex(df.index).tz_localize(None)
+            else:
+                date_col = "date" if "date" in df.columns else df.columns[0]
+                val_col = next(c for c in df.columns if c not in (date_col, "index"))
+                val = df[val_col]
+                idx = pd.to_datetime(df[date_col])
+            s = pd.Series(pd.to_numeric(val, errors="coerce").to_numpy(), index=idx)
+            out[name] = s.dropna().sort_index()
+        except Exception:  # noqa: BLE001
             continue
+    return out
+
+
+def _fwd_counts() -> dict:
+    p = REPORTS / "forward_replay_returns.csv"
+    if not p.exists():
+        return {"n": 0, "wash": 0, "bear": 0, "ret24_wash": "—"}
+    df = pd.read_csv(p)
+    trig = df["trigger"].astype(str) if "trigger" in df.columns else pd.Series([""] * len(df))
+    wash = df[trig == "wash_cvd"]
+    r = pd.to_numeric(wash["ret_24h"], errors="coerce") if "ret_24h" in wash.columns else pd.Series(dtype=float)
+    r = r[np.isfinite(r)]
+    return {
+        "n": len(df),
+        "wash": int((trig == "wash_cvd").sum()),
+        "bear": int((trig == "cvd_bear_divergence").sum()),
+        "ret24_wash": f"{float(r.mean()):+.2f}%" if len(r) else "—",
+    }
+
+
+def _last_equity(fname: str) -> str:
+    p = REPORTS / fname
+    if not p.exists():
+        return "—"
+    s = pd.to_numeric(pd.read_csv(p)["equity"], errors="coerce").dropna()
+    return f"${float(s.iloc[-1]):.0f}" if len(s) else "—"
+
+
+def _d_split() -> tuple[int, int, float]:
+    p = REPORTS / "paper_positions_D.csv"
+    if not p.exists():
+        return 0, 0, 0.0
+    df = pd.read_csv(p)
+    ts = pd.to_numeric(df["timestamp_ms"], errors="coerce")
+    cut = int(pd.Timestamp("2026-08-09", tz="UTC").timestamp() * 1000)
+    fwd = df[ts >= cut]
+    pnl = pd.to_numeric(fwd["pnl_net"], errors="coerce").fillna(0.0)
+    return int((ts < cut).sum()), len(fwd), float(pnl.sum())
+
+
+def _health_bad() -> int:
+    try:
+        return sum(1 for k, r in health_report().items()
+                   if r.get("stale") and k not in (
+                       "coinglass_klines", "coinglass_liquidation", "binance_klines_history"))
+    except Exception:  # noqa: BLE001
+        return -1
+
+
+def write_html(eq: dict[str, pd.Series], counts: dict) -> Path:
+    now = datetime.now(TZ_CN)
+    dev_n, fwd_n, fwd_pnl = _d_split()
+    rows = []
+    fp = REPORTS / "forward_replay_returns.csv"
+    if fp.exists():
+        df = pd.read_csv(fp)
+        if "timestamp_ms" in df.columns:
+            df = df.sort_values("timestamp_ms", ascending=False).head(12)
+        for _, r in df.iterrows():
+            ts = r.get("timestamp_ms", "")
+            try:
+                tss = pd.Timestamp(int(ts), unit="ms", tz="UTC").strftime("%m-%d %H:%M")
+            except Exception:  # noqa: BLE001
+                tss = str(ts)
+            ret = r.get("ret_24h", "")
+            try:
+                rv = float(ret)
+                ret_s = f"{rv:+.2f}" if np.isfinite(rv) else "—"
+            except (TypeError, ValueError):
+                ret_s = "—"
+            rows.append(
+                "<tr>"
+                f"<td>{html.escape(str(r.get('trigger', '')))}</td>"
+                f"<td>{html.escape(str(r.get('symbol', '')))}</td>"
+                f"<td>{html.escape(tss)}</td>"
+                f"<td>{html.escape(ret_s)}</td>"
+                "</tr>"
+            )
+    page = f"""<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AlphaHive 日看板</title>
+<style>
+body{{font-family:system-ui,sans-serif;max-width:1080px;margin:24px auto;padding:0 16px;
+background:#111;color:#e8e6e1}}
+h1,h2{{font-weight:600}} a{{color:#8ec8ff}}
+table{{border-collapse:collapse;width:100%;font-size:14px}}
+th,td{{border:1px solid #444;padding:6px 8px;text-align:left}}
+th{{background:#1c1c1c}}
+.note{{color:#e8b86d}}
+.bad{{color:#f07178}}
+img{{max-width:100%;background:#fff;border:1px solid #333}}
+.kpi{{display:flex;flex-wrap:wrap;gap:12px;margin:12px 0}}
+.kpi div{{background:#1a1a1a;border:1px solid #333;padding:10px 14px;min-width:140px}}
+</style></head><body>
+<h1>AlphaHive 日看板</h1>
+<p>生成 {now:%Y-%m-%d %H:%M} 北京时间 · 静态页，无需服务 ·
+s001 法庭只看 <b>wash_cvd</b></p>
+<div class="kpi">
+<div>前向事件<br><b>{counts['n']}</b>（wash {counts['wash']} / bear {counts['bear']}）</div>
+<div>wash 24h 均<br><b>{html.escape(str(counts['ret24_wash']))}</b></div>
+<div>A 混合<br><b>{_last_equity('paper_equity_A.csv')}</b></div>
+<div>B 风控<br><b>{_last_equity('paper_equity_B.csv')}</b></div>
+<div>C 确认<br><b>{_last_equity('paper_equity_C.csv')}</b></div>
+<div>A·wash<br><b>{_last_equity('paper_equity_A_wash.csv')}</b></div>
+<div>C_path72 新<br><b>{_last_equity('paper_equity_C_path72.csv')}</b></div>
+<div>D 前向 新<br><b>{fwd_n} 笔 ${fwd_pnl:+.0f}</b></div>
+<div>199 意外过期<br><b>{_health_bad()}</b></div>
+</div>
+<p class="note">D 回填 {dev_n} 笔净值 {_last_equity('paper_equity_D.csv')} — 灰虚线，非前向。</p>
+<h2>净值 / BTC / 宏观</h2>
+<p><img src="dashboard.png" alt="dashboard"></p>
+<h2>回撤</h2>
+<p><img src="drawdown.png" alt="drawdown"></p>
+<h2>前向事件（最近）</h2>
+<table><thead><tr><th>trigger</th><th>symbol</th><th>UTC</th><th>ret_24h%</th></tr></thead>
+<tbody>{''.join(rows) or '<tr><td colspan=4>无</td></tr>'}</tbody></table>
+<p><a href="../data_health.md">data_health.md</a> ·
+<a href="../paper_trade_report.md">paper_trade_report.md</a> ·
+<a href="../forward_replay_report.md">forward_replay_report.md</a></p>
+</body></html>
+"""
+    out = OUT_DIR / "index.html"
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    out.write_text(page, encoding="utf-8")
     return out
 
 
@@ -77,109 +226,59 @@ def main() -> int:
     eq = load_equity()
     btc, mayer = load_btc()
     macro = load_macro()
+    counts = _fwd_counts()
 
-    # OpenBB FRED 双源（VIX/SP500 对照本地；失败则跳过）
-    fred = {}
-    try:
-        sys.path.insert(0, r"G:\openbb\.venv\Lib\site-packages")
-        from openbb import obb
-        d = obb.economy.fred_series("VIXCLS", provider="fred", start_date="2025-01-01")
-        if d.results:
-            fred["VIX_fred"] = pd.Series(
-                [r.VIXCLS for r in d.results],
-                index=pd.to_datetime([r.date for r in d.results]))
-    except Exception as exc:
-        print(f"[174] OpenBB FRED 跳过: {exc}")
+    fig, axes = plt.subplots(3, 1, figsize=(12, 11), dpi=110)
 
-    fig, axes = plt.subplots(4, 1, figsize=(12, 13), dpi=110)
-
-    # 1. 净值
     ax = axes[0]
-    for name, s in eq.items():
-        ax.plot(range(len(s)), s.to_numpy(), label=f"账户 {name}", linewidth=1.5)
-    ax.set_title("AlphaHive V3 虚拟交易净值（四账户）")
+    xmax = max((len(s) for s in eq.values()), default=2)
+    for key, _fn, label, color, ls in EQ_MAIN:
+        if key in eq:
+            _plot_equity(ax, eq[key], label, color, ls, xmax)
+    ax.set_title("纸面净值：A/B/C + A·wash + C_path72（红）+ D前向（紫）")
     ax.set_ylabel("equity")
-    ax.legend()
+    ax.legend(fontsize=8, ncol=2)
     ax.grid(alpha=0.3)
 
-    # 2. BTC + Mayer
     ax = axes[1]
     ax2 = ax.twinx()
     ax.plot(btc.index[-365:], btc.to_numpy()[-365:], color="#333", linewidth=1, label="BTC")
     ax2.plot(mayer.index[-365:], mayer.to_numpy()[-365:], color="#c44", linewidth=1, label="Mayer")
-    ax2.axhline(0.8, color="#4a4", ls="--", lw=0.8, label="熊市线 0.8")
-    ax2.axhline(1.5, color="#a44", ls="--", lw=0.8, label="牛市线 1.5")
-    ax.set_title("BTC 价格 + Mayer Multiple（近 365 天，周期门控依据）")
+    ax2.axhline(0.8, color="#4a4", ls="--", lw=0.8)
+    ax2.axhline(1.5, color="#a44", ls="--", lw=0.8)
+    ax.set_title("BTC + Mayer（binance 活源，近 365 天）")
     ax.legend(loc="upper left")
     ax2.legend(loc="upper right")
     ax.grid(alpha=0.3)
 
-    # 3. 宏观（本地 + OpenBB FRED 对照）
     ax = axes[2]
-    for name, s in macro.items():
-        s90 = s[s.index >= (pd.Timestamp.now() - pd.Timedelta(days=90))]
-        ax.plot(s90.index, s90.to_numpy(), label=f"{name}(本地)", linewidth=1.2)
-    for name, s in fred.items():
-        s90 = s[s.index >= (pd.Timestamp.now() - pd.Timedelta(days=90))]
-        ax.plot(s90.index, s90.to_numpy(), ls="--", label=f"{name}(OpenBB)", linewidth=1.2)
-    ax.set_title("宏观近 90 天（本地 + OpenBB FRED 双源）")
-    ax.legend(fontsize=8)
+    ax2m = ax.twinx()
+    now = pd.Timestamp.now()
+    if "VIX" in macro:
+        s90 = macro["VIX"][macro["VIX"].index >= (now - pd.Timedelta(days=90))]
+        if len(s90):
+            ax.plot(s90.index, s90.to_numpy(), color="#3a7", label="VIX", linewidth=1.2)
+    if "SP500" in macro:
+        s90 = macro["SP500"][macro["SP500"].index >= (now - pd.Timedelta(days=90))]
+        if len(s90):
+            ax2m.plot(s90.index, s90.to_numpy(), color="#36c", label="SP500", linewidth=1.2)
+    ax.set_ylabel("VIX")
+    ax2m.set_ylabel("SP500")
+    ax.set_title("宏观近 90 天（本地 VIX 左 / SP500 右）")
+    h1, l1 = ax.get_legend_handles_labels()
+    h2, l2 = ax2m.get_legend_handles_labels()
+    ax.legend(h1 + h2, l1 + l2, fontsize=8)
     ax.grid(alpha=0.3)
 
-    # 4. 幸存者偏差标注区（当前 universe 状态）
-    ax = axes[3]
-    ax.axis("off")
-    info = [
-        "AlphaHive V3 状态面板",
-        f"D 账户：净盈亏 ${_d_pnl():+.0f}（{_d_n()} 笔）| 胜率 {_d_win():.0f}%",
-        f"KITE carry：{_kite()}",
-        f"CEX-DEX 最新价差：{_spread()}bps",
-        "⚠️ 幸存者偏差：历史 universe 仅含活跃币（124/124），下架币 washout 表现未计入——历史 edge 可能高估，前向验证为准",
-    ]
-    ax.text(0.02, 0.95, "\n".join(info), va="top", fontsize=10, family="monospace")
-
     fig.tight_layout()
-    out = OUT_DIR / "dashboard.png"
-    fig.savefig(out)
-    print(f"[174] wrote {out}")
+    png = OUT_DIR / "dashboard.png"
+    fig.savefig(png)
+    plt.close(fig)
+
+    html_path = write_html(eq, counts)
+    print(f"[174] wrote {png}")
+    print(f"[174] wrote {html_path}")
     return 0
-
-
-def _d_pnl() -> float:
-    p = REPORTS / "paper_positions_D.csv"
-    if not p.exists():
-        return 0.0
-    return float(pd.read_csv(p)["pnl_net"].sum())
-
-
-def _d_n() -> int:
-    p = REPORTS / "paper_positions_D.csv"
-    if not p.exists():
-        return 0
-    return len(pd.read_csv(p))
-
-
-def _d_win() -> float:
-    p = REPORTS / "paper_positions_D.csv"
-    if not p.exists():
-        return 0.0
-    df = pd.read_csv(p)
-    return 100 * (df["pnl_net"] > 0).mean()
-
-
-def _kite() -> str:
-    p = REPORTS / "kite_carry.csv"
-    if not p.exists():
-        return "未启动"
-    df = pd.read_csv(p)
-    return f"funding {df.funding_ann_pct.iloc[-1]:+.1f}%/yr"
-
-
-def _spread() -> float:
-    p = REPORTS / "cex_dex_spread.csv"
-    if not p.exists():
-        return float("nan")
-    return float(pd.read_csv(p).spread_bps.iloc[-1])
 
 
 if __name__ == "__main__":

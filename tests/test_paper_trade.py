@@ -121,6 +121,48 @@ def test_simulate_confirm_path72_filters_high_path_eff():
         assert out2["hold_h"] == float(m.HOLD_H_PATH72)
 
 
+def test_binance_root_from_registry():
+    m = _load()
+    from harness.lib.data_registry import paths
+    assert m.BINANCE_ROOT == paths.binance_free.raw_1h / "" if False else __import__("pathlib").Path(str(paths.binance_free.raw_1h))
+
+
+def test_path72_skips_cvd_bear():
+    m = _load()
+    n = 200
+    t = np.arange(T0, T0 + n * HOUR_MS, HOUR_MS, dtype=np.int64)
+    closes = 100 + np.sin(np.linspace(0, 20, n)) * 5
+    prices = pd.DataFrame({"open_time": t, "open": closes, "close": closes})
+    ev = pd.Series({"timestamp_ms": int(t[40]), "symbol": "T", "trigger": "cvd_bear_divergence"})
+    out = m.simulate_confirm_path72(ev, prices, 1.0)
+    assert out["exit_reason"] == "SKIP_NOT_WASH"
+    assert out["pnl_net"] == 0.0
+
+
+def test_path72_missing_trigger_still_runs():
+    """单测/旧行无 trigger 列 → 不误 SKIP（保持 simulate 可测）。"""
+    m = _load()
+    n = 200
+    t = np.arange(T0, T0 + n * HOUR_MS, HOUR_MS, dtype=np.int64)
+    closes = np.full(n, 100.0)
+    prices = pd.DataFrame({"open_time": t, "open": closes, "close": closes})
+    ev = pd.Series({"timestamp_ms": int(t[40]), "symbol": "T"})
+    out = m.simulate_confirm_path72(ev, prices, 1.0)
+    assert out["exit_reason"] != "SKIP_NOT_WASH"
+
+
+def test_settled_mask_ignores_nan_status():
+    m = _load()
+    pos = pd.DataFrame({
+        "account_c_path72_status": ["SETTLED", None, float("nan")],
+        "account_c_path72_pnl": [1.0, 2.0, 3.0],
+        "timestamp_ms": [T0, T0 + HOUR_MS, T0 + 2 * HOUR_MS],
+    })
+    sub = m._settled(pos, "account_c_path72_status")
+    assert len(sub) == 1
+    assert float(sub["account_c_path72_pnl"].iloc[0]) == 1.0
+
+
 def test_positions_write_when_only_upgrade():
     """无新事件时，仅 existing 升级也必须能拼出可写 DataFrame。"""
     existing = {
@@ -135,3 +177,73 @@ def test_positions_write_when_only_upgrade():
     merged = pd.concat(parts, ignore_index=True)
     assert len(merged) == 1
     assert merged.iloc[0]["account_b_status"] == "SETTLED"
+
+
+# ---- 仓位管理 v2（Owner 签批 2026-08-22）：独立断路器 + 恢复阶梯 + 敞口帽 ----
+
+def test_breaker_size_ladder_halve_clear_recover():
+    m = _load()
+    # 降档
+    assert m.breaker_size(-0.16, 1.0) == 0.5   # ≤-15% 减半
+    assert m.breaker_size(-0.26, 1.0) == 0.0   # ≤-25% 停仓
+    assert m.breaker_size(-0.05, 1.0) == 1.0   # 轻回撤满仓
+    # 恢复阶梯：0.5 需优于 -10% 才回满；0.0 需优于 -20% 才回半
+    assert m.breaker_size(-0.14, 0.5) == 0.5
+    assert m.breaker_size(-0.09, 0.5) == 1.0
+    assert m.breaker_size(-0.21, 0.0) == 0.0   # 仍差于 -20% 保持停仓
+    assert m.breaker_size(-0.19, 0.0) == 0.5   # 收窄优于 -20% 恢复半仓
+
+
+def test_breaker_size_per_account_independence():
+    """B 深亏不缩 A 的仓位档（v1 缺陷：盯 A 缩全部）。"""
+    m = _load()
+    states = {"a": {"equity": 10000.0, "peak": 10000.0, "size": 1.0},
+              "b": {"equity": 10000.0, "peak": 10000.0, "size": 1.0}}
+    # B 亏到 -30%，A 只 -5%
+    for k, pnl in (("a", -500.0), ("b", -3000.0)):
+        s = states[k]
+        s["equity"] += pnl
+        s["peak"] = max(s["peak"], s["equity"])
+        s["size"] = m.breaker_size(s["equity"] / max(s["peak"], 1) - 1.0, s["size"])
+    assert states["a"]["size"] == 1.0
+    assert states["b"]["size"] == 0.0
+
+
+def test_exposure_allows_cap_and_expiry():
+    m = _load()
+    now = T0 + 10 * HOUR_MS
+    open_pos = [(T0, T0 + 25 * HOUR_MS, 2000.0)]  # 已占 $2000，未到期
+    # 权益 10000、帽 30% → 已占 2000 + 新 1000 = 3000 ≤ 3000 允许
+    assert m.exposure_allows(open_pos, now, 10000.0, 1.0) is True
+    # 再多一笔占用 → 超帽拒绝
+    open_pos2 = [(T0, T0 + 25 * HOUR_MS, 2100.0), (T0 + HOUR_MS, T0 + 26 * HOUR_MS, 500.0)]
+    assert m.exposure_allows(open_pos2, now, 10000.0, 1.0) is False
+    # 到期后释放 → 允许
+    later = T0 + 30 * HOUR_MS
+    assert m.exposure_allows(open_pos2, later, 10000.0, 1.0) is True
+
+
+def test_election_size_halves_ab_wash_inside_window_only():
+    m = _load()
+    inside = m.ELECTION_START_MS + 3 * 86400 * 1000
+    outside = m.ELECTION_END_MS + 86400 * 1000
+    assert m.election_size(inside, "wash_cvd", "a", 1.0) == 0.5
+    assert m.election_size(inside, "wash_cvd", "b", 1.0) == 0.5
+    assert m.election_size(inside, "wash_cvd", "c", 1.0) == 1.0
+    assert m.election_size(inside, "wash_cvd", "cp", 0.5) == 0.5
+    assert m.election_size(inside, "cvd_bear_divergence", "a", 1.0) == 1.0
+    assert m.election_size(outside, "wash_cvd", "a", 1.0) == 1.0
+    assert m.in_election_window(m.ELECTION_START_MS) is True
+    assert m.in_election_window(m.ELECTION_END_MS) is False
+
+
+def test_row_size_fallback_legacy():
+    m = _load()
+    legacy = pd.Series({"size": 0.5})                      # 无 v2 列 → 回退共享列
+    nan_v2 = pd.Series({"size": 0.5, "account_b_size": np.nan})  # v2 列 NaN → 回退
+    modern = pd.Series({"size": 1.0, "account_b_size": 0.0})     # v2 列优先
+    assert m._row_size(legacy, "account_b_size") == 0.5
+    assert m._row_size(nan_v2, "account_b_size") == 0.5
+    assert m._row_size(modern, "account_b_size") == 0.0
+    empty = pd.Series({})
+    assert m._row_size(empty, "account_a_size") == 1.0

@@ -153,23 +153,51 @@ def _paper_payload() -> tuple[str, dict | None]:
     summary: list[str] = [f"{datetime.now(TZ_CN):%m-%d %H:%M 北京时间}"]
     details: list[str] = []
     for line in text.splitlines():
-        if re.match(r"^## 账户 [ABCD]$", line) or line == "## 当前持仓":
+        if line.startswith("## 账户") or line.startswith("## 当前持仓"):
             details.append(f"\n{line}")
         elif line.startswith("- 已结算") or line.startswith("- 胜率") \
                 or line.startswith("- 退出分布") or line.startswith("- 净盈亏") \
                 or line.startswith("- 期末净值") or line.startswith("- 最大回撤") \
                 or line.startswith("- **数据性质") \
+                or line.startswith("- 其中有成交") \
+                or line.startswith("- 未平仓") \
                 or (line.startswith("- ") and "持仓中" in line):
             details.append(line.replace("- ", "  · "))
-    # D 账户收益摘要置顶（主收益池）
-    d_idx = next((i for i, ln in enumerate(details) if ln == "\n## 账户 D"), -1)
-    if d_idx >= 0:
-        for ln in details[d_idx:d_idx + 4]:
+    # 摘要：法庭 + 新账户；D 回填永不置顶
+    def _block(header: str) -> list[str]:
+        idx = next((i for i, ln in enumerate(details) if header in ln), -1)
+        if idx < 0:
+            return []
+        out: list[str] = []
+        for ln in details[idx + 1:]:
+            if ln.startswith("\n## "):
+                break
+            out.append(ln)
+        return out
+
+    def _pnl_under(header: str) -> str | None:
+        extra = ""
+        for ln in _block(header):
             m = re.search(r"净盈亏 \$([+-]?[\d,.]+)；期末净值 \$([\d,.]+)", ln)
             if m:
-                summary.append(f"D 账户：净盈亏 **${m.group(1)}** · 净值 **${m.group(2)}**")
-                break
-    # 当前持仓概览（按账户计数）
+                extra = f"净盈亏 **${m.group(1)}** · 净值 **${m.group(2)}**"
+            u = re.search(r"未平仓：(\d+) 笔；浮盈 (\d+) / 浮亏 (\d+)(?:；均浮 ([+-]?[\d.]+)%)?", ln)
+            if u:
+                mid = f"持仓 {u.group(1)}（盈{u.group(2)}/亏{u.group(3)}"
+                if u.group(4):
+                    mid += f" 均浮{u.group(4)}%"
+                extra = (extra + " · " if extra else "") + mid + ")"
+        return extra or None
+
+    for needle, label in (
+        ("## 账户 A · wash_cvd（s001 法庭）", "A·wash"),
+        ("## 账户 C_path72", "C_path72"),
+        ("## 账户 D · 前向", "D·前向"),
+    ):
+        bit = _pnl_under(needle)
+        if bit:
+            summary.append(f"{label}：{bit}")
+    # 持仓：D前向 / D回填 分开；最差 5 笔不含回填
     seg = text.split("## 当前持仓")[1].split("##")[0] if "## 当前持仓" in text else ""
     by_acct: dict[str, int] = {}
     pend_rows: list[tuple[float, list[str]]] = []
@@ -178,31 +206,27 @@ def _paper_payload() -> tuple[str, dict | None]:
             parts = [p.strip() for p in line.strip("|").split("|")]
             if len(parts) < 6:
                 continue
-            if parts[0] in "ABCD":
-                by_acct[parts[0]] = by_acct.get(parts[0], 0) + 1
-            if parts[0] in "ABCD" and parts[4] != "-":
-                try:
-                    fl = float(parts[4].rstrip("%"))
-                except ValueError:
-                    fl = float("inf")
-                pend_rows.append((fl, parts))
+            acct = parts[0]
+            if not acct:
+                continue
+            by_acct[acct] = by_acct.get(acct, 0) + 1
+            if parts[4] == "-":
+                continue
+            try:
+                fl = float(parts[4].rstrip("%"))
+            except ValueError:
+                continue
+            batch = parts[6] if len(parts) > 6 else ""
+            if "回填" in acct or batch == "回填":
+                continue
+            pend_rows.append((fl, parts))
     if by_acct:
         summary.append("当前持仓 " + " · ".join(f"{k} {v}笔" for k, v in sorted(by_acct.items())))
         if pend_rows:
-            details.append("\n## 当前持仓（最差浮盈 5 笔）")
+            details.append("\n## 当前持仓（影子最差 5 笔，不含 D 回填）")
             for fl, parts in sorted(pend_rows)[:5]:
                 batch = parts[6] if len(parts) > 6 and parts[6] else ""
-                details.append(f"  · {parts[0]} {parts[1]}：浮盈 {parts[4]}（{parts[5]}h{batch}）")
-    # 单币盈亏 Top5（D 账户）
-    seg2 = text.split("## 账户 D 单币盈亏")[1].split("##")[0] if "## 账户 D 单币盈亏" in text else ""
-    top_rows = [ln for ln in seg2.splitlines()
-                if ln.startswith("|") and not ln.startswith("| symbol") and not ln.startswith("|---")
-                and "其余" not in ln][:5]
-    if top_rows:
-        details.append("\n## 单币盈亏 Top（D）")
-        for ln in top_rows:
-            parts = [p.strip() for p in ln.strip("|").split("|")]
-            details.append(f"  · {parts[0]}：{parts[2]}（{parts[1]}笔，胜率{parts[3]}）")
+                details.append(f"  · {parts[0]} {parts[1]}：浮盈 {parts[4]}（{parts[5]}h {batch}）")
     return _digest(report, positions), _build_card("paper", summary, details, str(report))
 
 

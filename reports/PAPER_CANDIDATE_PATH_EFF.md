@@ -39,7 +39,7 @@
 | S1 报告 | `path_eff_s1_holdout_230.md` |
 | 账户层 | `path_eff_account_layer_233.md` |
 | 108 crowd annotate | 已接线（config `crowd_gate`） |
-| **143 账户 C_path72** | **已接入**（path_eff≤0.3189 + conf4 + 持有 72h） |
+| **143 账户 C_path72** | **已接入且仅 wash_cvd**（path_eff≤0.3189 + conf4 + 72h；cvd_bear → SKIP_NOT_WASH） |
 | 优化网格 234 | 见 `path_eff_optimize_s0_234.md`（**不自动改冻结阈值**） |
 
 ## 优化网格摘要（234，探索）
