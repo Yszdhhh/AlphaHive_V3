@@ -25,6 +25,8 @@ data/aggTrades_cache/
 data/delisted_raw/
 data/newlisting_raw/
 data/coinalyze_liquidation/
+data/vps_live_export/
+data/microstructure/
 reports/kline_views/*.csv
 # optional: uncomment if charts should stay local only
 # reports/kline_views/*.png

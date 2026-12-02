@@ -53,9 +53,14 @@ def dex_price(pool: str, t0_dec: int, t1_dec: int) -> float | None:
     return 1.0 / px if px < 0.01 else px
 
 
+SPOT_ROOT = "https://data-api.binance.vision"
+
+
 def cex_mid(sym: str) -> tuple[float, float, float] | None:
     req = urllib.request.Request(
-        f"https://api.binance.com/api/v3/ticker/bookTicker?symbol={sym}",
+        # api.binance.com / api1 / api-gcp / binance.info 现货 /api/v3 均返回 HTTP 451（本机实测 2026-11-02）；
+        # www.binance.com 与只读镜像 data-api.binance.vision 可用，优先用后者（无需鉴权、同源行情）。
+        f"{SPOT_ROOT}/api/v3/ticker/bookTicker?symbol={sym}",
         headers={"User-Agent": "Mozilla/5.0"})
     with urllib.request.urlopen(req, timeout=15) as r:
         d = json.loads(r.read())

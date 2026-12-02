@@ -6,11 +6,11 @@
 > 历史 bootstrap 只授予 `historical_pass`，不授予部署资格；晋级 live 必须前向样本独立通过（见 109 --all）。
 > 多重检验预算：每季度 ≤1 主研究问题 + 2 个预注册次假设；未预注册结果必须标为 `exploratory`。
 
-## 状态摘要（2026-08-07）
+## 状态摘要（2026-08-07；E01 于 2026-11-02 退役；E19 于 2026-11-21 退役）
 
 | id | edge | state | evidence_grade | independence | 关键证据 | 备注 |
 |---|---|---|---|---|---|---|
-| E01 | wash_cvd 基础信号 | **shadow** | historical | primary | n=1348，24h +1.31% CI[+0.66,+1.63]，168h +2.70%，3/4 episode GO_LONG | 唯一核心 edge；版本=scan_rules v3 |
+| E01 | wash_cvd 基础信号 | **retired（2026-11-02）** | historical | primary | 前向 n=168（2026-08-06→09-11）：24h 超额 **-1.06% CI[-1.73,-0.36]**、72h -2.09% CI[-3.51,-0.43]、168h -2.75% CI[-5.07,-0.26]，全部 CI 上界<0；CUSUM S⁻=11.07 > 阈值 4.5；块 6 聚类 CI 上界 -1.99%<0 | **前向 4 个 horizon 一致 NO_GO → 退役**（tmp/ahv3_shadow/reports/forward_replay_report.md）。历史 n=1348 的 +1.31% 未在前向复现；EDGE_LEDGER.md:75 幸存者偏差声明预告的幅度下修实际演变为方向反转 |
 | E02 | 空头强平激增 liq_short_z>1 | **shadow** | subset_robust | re-slice | +4.44% CI[+1.98,+7.25]（131 n=123）；141 表3 子集 +5.13%（n=100） | 131 为主结果；134/141 为同窗子集稳健，不称独立确认 |
 | E03 | 放量 >1.5x | **shadow** | historical | re-slice | +1.90%，4/4 episode，增量 +0.78pp 显著（126） | 历史条件化结果，前向仍待独立 |
 | E04 | VIX q75 门控 | **shadow** | historical | re-slice | +0.27pp 增量，3/3 episode 同向（123） | 108 仅 runtime_wired/annotate，不代表 forward_pass |
@@ -28,7 +28,7 @@
 | E16 | 链上传统资产 washout（Pyth） | **candidate** | exploratory | primary | NVDA +1.90% CI[+0.13,+3.76] n=45（144，2022-06→2026-08）；黄金/白银/英镑 NO_GO；SPY/QQQ 样本不足但 168h 方向正 | **s002 已关闭**：扩展 4 股 + 半导体 3 股全未复制，NVDA 单资产特异性（观察项） |
 | E17 | funding 拥挤度反转（s005） | **retired** | exploratory | primary | 146 首测显著为基线 bug（ret_24h 误作 168h 基线）；修正后 B 168h +1.88% NO_GO、147 独立窗口不显著 + 尾部切除转负；A 168h 做空期望负 | 2026-08-07 关闭；认知：拥挤多头 24h 弱回落仅作减仓提示 |
 | E18 | wash_cvd + 4h 反弹确认（148） | **shadow**（143 账户 C 已接线） | historical | re-slice | 168h +3.56% vs V_ref +1.48%、中位数 +0.51% 转正；confirm−reject +5.04% CI[+2.95,+7.46]（n=792 vs 556） | s001 增强，shadow 接线待 Owner 签批 |
-| E19 | 新上市 washout × 4h确认（s009） | **candidate**（全验证通过） | subset_robust | primary | 168h +5.82% CI[+2.30,+9.85] n=282、中位数 +1.97%、尾切 +1.54%、独立窗口 W1+9.47/W2+4.32、与 wash_cvd 重叠 24%（157）；⚠️ **2026-08-21 全池三年净口径复测 +0.25%/笔 t=0.52 CI[-0.70,+1.21]≈0，MDD -84%**（`reports/backtest_diagnostic_20260821.md` §3） | 首个完整独立 edge 候选；**2026-08-21 幸存者偏差证实（幸存 +0.49% vs 下架 -1.05%，死亡梯度单调 ≤30d -7.91%）→ 前向预期大幅下修，历史 +5.82%=幸存者+毛收益口径**；2025 年起分年为负 |
+| E19 | 新上市 washout × 4h确认（s009） | **retired（2026-11-21）** | subset_robust | primary | 168h +5.82% CI[+2.30,+9.85] n=282（157）系幸存者+毛口径；2026-08-21 全池三年净口径 +0.25%/笔 t=0.52≈0；**前向全结算 n=318（2026-08-09→11-21，`newlisting_candidates.csv`）净均值 -2.75%/笔、累计 -$8,739.83（`paper_trade_report.md` 停更于 09-12 的 +$534/88笔，其后 230 笔净亏 -$9,274.12，MDD -89.1%）** | **前向证伪 → 正式退役封存**；`AlphaHiveV3_Paper_Trade` 与 `AlphaHiveV3_Forward_Replay` 保持 Disabled |
 | E20 | 低流动性 wash_cvd（s010） | **candidate** | historical | re-slice | 低层 168h +2.60% CI[+0.37,+4.63] n=445、单调 2.60/1.12/0.73、独立窗口两段一致（155） | 容量锚成立，成本敏感性待做 |
 | E21 | 市场级清算风暴（s011） | **candidate**（前向已接线） | historical | primary | 58 次风暴后 168h 篮子 +2.86% CI[+0.09,+5.83]、中位数 +2.08% 转正、尾切 +1.99%（156） | 市场级择时，频率 2.4 次/月；2026-08-08 Coinalyze 源接通（196），前向积累中 |
 | E22 | funding 测量语义（基建，非 edge） | **infra** | n/a | n/a | 2026-08-08 外部调研 + `funding_semantics` + 170 审计 | 删失/封顶样本不得当真实压力；不恢复 s005 方向 |

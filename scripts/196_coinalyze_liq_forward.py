@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.parse
@@ -43,12 +44,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from harness.lib.data_cleaning import hourly_grid  # noqa: E402
+from harness.lib.data_registry import paths  # noqa: E402
 from harness.lib.event_study import bootstrap_ci  # noqa: E402
 
 API = "https://api.coinalyze.net/v1"
 CACHE = PROJECT_ROOT / "data" / "coinalyze_liquidation"
-COINGLASS_RAW1H = Path(r"C:\Users\10639\Desktop\🔒 加密资产\coinglass_db\raw_1h")
-BINANCE_RAW1H = Path(r"C:\Users\10639\Desktop\加密\binance_free_db\raw_1h")
+COINGLASS_RAW1H = Path(str(paths.coinglass.raw_1h))
+BINANCE_RAW1H = Path(str(paths.binance_free.raw_1h))
 UA = {"User-Agent": "Mozilla/5.0"}
 
 BACKFILL_FROM = int(pd.Timestamp("2026-05-01", tz="UTC").timestamp())  # 覆盖 coinglass 重叠窗
@@ -59,6 +61,9 @@ SEED = 2026
 
 
 def api_key() -> str:
+    env_k = os.environ.get("COINALYZE_API_KEY", "").strip()
+    if env_k:
+        return env_k
     with (PROJECT_ROOT / "config" / "local_secrets.yaml").open("r", encoding="utf-8") as f:
         return yaml.safe_load(f)["coinalyze"]["api_key"]
 

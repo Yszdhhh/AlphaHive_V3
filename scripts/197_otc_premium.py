@@ -18,6 +18,7 @@ r"""197_otc_premium.py — U 场外溢价（P2P）日快照（P7 数据层，只
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.request
 from datetime import datetime, timezone
@@ -28,8 +29,25 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 CSV = PROJECT_ROOT / "data" / "otc_premium.csv"
 UA = {"User-Agent": "Mozilla/5.0"}
+RELAY_TOKEN = os.environ.get("BINANCE_RELAY_TOKEN", "").strip()
 
-BINANCE_P2P = "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search"
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+def _is_custom_relay(url: str) -> bool:
+    from urllib.parse import urlsplit
+    host = (urlsplit(url).hostname or "").lower()
+    return bool(host) and not host.endswith(("binance.info", "binance.com", "binance.vision"))
+
+
+BINANCE_P2P = os.environ.get(
+    "BINANCE_P2P_API",
+    "https://p2p.binance.com/bapi/c2c/v2/friendly/c2c/adv/search",
+)
 OKX_P2P = ("https://www.okx.com/v3/c2c/tradingOrders/books"
            "?baseCurrency=USDT&quoteCurrency=CNY&side=buy&paymentMethod=all"
            "&userType=all&showTrade=false&showFollow=false&showAlreadyTraded=false")
@@ -41,9 +59,11 @@ def binance_p2p_prices() -> tuple[float, float] | None:
         body = json.dumps({"page": 1, "rows": 8, "payTypes": [],
                            "asset": "USDT", "tradeType": trade_type,
                            "fiat": "CNY"}).encode()
-        req = urllib.request.Request(BINANCE_P2P, data=body,
-                                     headers={"Content-Type": "application/json", **UA})
-        with urllib.request.urlopen(req, timeout=20) as r:
+        hdrs = {"Content-Type": "application/json", **UA}
+        if RELAY_TOKEN and _is_custom_relay(BINANCE_P2P):
+            hdrs["X-Relay-Token"] = RELAY_TOKEN
+        req = urllib.request.Request(BINANCE_P2P, data=body, headers=hdrs)
+        with _NO_REDIRECT_OPENER.open(req, timeout=20) as r:
             d = json.loads(r.read())
         prices = [float(a["adv"]["price"]) for a in (d.get("data") or [])]
         return min(prices) if prices else None  # 买 USDT 取最低挂单价

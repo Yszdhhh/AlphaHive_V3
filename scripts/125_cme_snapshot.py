@@ -35,7 +35,12 @@ from pathlib import Path
 
 import pandas as pd
 
-MACRO_ROOT = Path(r"C:\Users\10639\Desktop\🔒 加密资产\coinglass_db\macro")
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from harness.lib.data_registry import paths  # noqa: E402
+
+MACRO_ROOT = Path(str(paths.coinglass.macro))
 OUT_PATH = MACRO_ROOT / "cme_bitcoin.parquet"
 SOURCE = "akshare crypto_bitcoin_cme, https://akshare.akfamily.xyz/"
 DEFAULT_DAYS = 45

@@ -31,7 +31,7 @@ funding:
 # ---- 数据源路径（PC端启动前务必人工核对真实路径，记忆可能过时）----
 sources:
   klines:
-    path_template: "G:\\Quant test\\AlphaHive_V3\\harness\\canonical_price_snapshots\\current.json"
+    path_template: "G:\\Quant\\AlphaHive_V3\\harness\\canonical_price_snapshots\\current.json"
     publication_layout: "current.json -> vNNNN/manifest.json -> klines/{SYMBOL}.parquet"
     source_precedence: "BINANCE_OVER_COINGLASS"
     source_role: "canonical_price_snapshot"
@@ -117,7 +117,7 @@ snapshot:
   immutable: true               # 一次冻结永不改
 
 canonical_price_bridge:
-  publication_root: "G:\\Quant test\\AlphaHive_V3\\harness\\canonical_price_snapshots"
+  publication_root: "G:\\Quant\\AlphaHive_V3\\harness\\canonical_price_snapshots"
   pointer_file: current.json
   source_precedence: "BINANCE_OVER_COINGLASS"
   no_interpolation: true

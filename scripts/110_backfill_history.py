@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -32,10 +33,19 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 # 与 binance_data_config.py 保持一致（无 emoji 路径，puller 实际写入处）
-DB_ROOT = Path(r"C:\Users\10639\Desktop\加密\binance_free_db")
+from harness.lib.data_registry import paths  # noqa: E402
+
+def _is_custom_relay(url: str) -> bool:
+    from urllib.parse import urlsplit
+    host = (urlsplit(url).hostname or "").lower()
+    return bool(host) and not host.endswith(("binance.info", "binance.com", "binance.vision"))
+
+DB_ROOT = Path(str(paths.binance_free.raw_1h)).parent
 OUT_DIR = DB_ROOT / "history" / "funding"
 
-FUNDING_API = "https://www.binance.info/fapi/v1/fundingRate"
+_FAPI_BASE = os.environ.get("BINANCE_FUTURES_API", "https://www.binance.info").rstrip("/")
+FUNDING_API = f"{_FAPI_BASE}/fapi/v1/fundingRate"
+RELAY_TOKEN = os.environ.get("BINANCE_RELAY_TOKEN", "").strip()
 BACKFILL_START_MS = 1_640_995_200_000  # 2022-01-01 00:00 UTC
 PAGE_LIMIT = 1000
 REQUEST_TIMEOUT_S = 20
@@ -57,7 +67,9 @@ def fetch_funding_history(symbol: str, start_ms: int, session: requests.Session)
         params = {"symbol": symbol, "startTime": cur, "limit": PAGE_LIMIT}
         for attempt in range(3):
             try:
-                r = session.get(FUNDING_API, params=params, timeout=REQUEST_TIMEOUT_S)
+                r = session.get(FUNDING_API, params=params, timeout=REQUEST_TIMEOUT_S, allow_redirects=False)
+                if 300 <= r.status_code < 400:
+                    raise RuntimeError(f'Unexpected HTTP redirect {r.status_code}')
                 r.raise_for_status()
                 batch = r.json()
                 break
@@ -96,6 +108,8 @@ def main() -> None:
 
     session = requests.Session()
     session.headers.update({"User-Agent": "AlphaHive-V3/110"})
+    if RELAY_TOKEN and _is_custom_relay(_FAPI_BASE):
+        session.headers["X-Relay-Token"] = RELAY_TOKEN
     summary: list[dict] = []
     for i, sym in enumerate(symbols, 1):
         t0 = time.time()

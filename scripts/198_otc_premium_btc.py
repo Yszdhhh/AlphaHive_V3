@@ -25,11 +25,12 @@ import pandas as pd
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from harness.lib.data_registry import paths  # noqa: E402
 from harness.lib.event_study import bootstrap_ci  # noqa: E402
 
 CSV = PROJECT_ROOT / "data" / "otc_premium.csv"
 REPORT = PROJECT_ROOT / "reports" / "otc_premium_btc.md"
-BTC_KL = Path(r"C:\Users\10639\Desktop\加密\binance_free_db\raw_1h\klines\BTCUSDT.parquet")
+BTC_KL = Path(str(paths.binance_free.raw_1h)) / "klines" / "BTCUSDT.parquet"
 
 DIP_RET = -3.0        # BTC 大跌定义（24h）
 SPIKE_Z = 2.0         # 溢价 z 尖峰阈值（30d 滚动）
@@ -58,18 +59,25 @@ def load_btc() -> pd.DataFrame:
     return kl[["t", "close"]].dropna().sort_values("t").reset_index(drop=True)
 
 
+HOUR_MS = 3_600_000
+
+
 def btc_forward(btc: pd.DataFrame, ts_ms: int) -> dict:
-    """快照时点后 24/72/168h BTC 收益（时间对齐，无前视）。"""
+    """严格匹配快照时点紧邻的预期已收盘 1h 柱（expected_base_t = floor(ts/1h)*1h - 1h）及精确 +24/72/168h 收益。"""
     axis = btc["t"].to_numpy(dtype=np.int64)
     close = btc["close"].to_numpy(dtype=float)
-    pos = int(np.searchsorted(axis, ts_ms, side="right")) - 1
-    if pos < 0:
+    expected_base_t = (int(ts_ms) // HOUR_MS) * HOUR_MS - HOUR_MS
+    pos = int(np.searchsorted(axis, expected_base_t, side="left"))
+    if pos >= len(axis) or int(axis[pos]) != expected_base_t:
         return {"ok": False}
-    out = {"ok": True}
+    base_t = expected_base_t
+    base_px = float(close[pos])
+    out: dict = {"ok": True}
     for h in (24, 72, 168):
-        target = pos + h
-        if target < len(close):
-            out[f"r{h}"] = (close[target] / close[pos] - 1.0) * 100.0
+        want_t = base_t + h * HOUR_MS
+        idx = int(np.searchsorted(axis, want_t, side="left"))
+        if idx < len(axis) and int(axis[idx]) == want_t:
+            out[f"r{h}"] = (float(close[idx]) / base_px - 1.0) * 100.0
         else:
             out[f"r{h}"] = np.nan
     return out
@@ -94,6 +102,8 @@ def main() -> int:
     prem["z"] = rolling_z(p, 30, 15)
     prem["prev"] = p.shift(1)
     prem["btc_ret24h"] = np.nan
+    for _col in ("r24", "r72", "r168"):
+        prem[_col] = np.nan
     for i, row in prem.iterrows():
         fwd = btc_forward(btc, int(row["ts"].timestamp() * 1000))
         for k, v in fwd.items():
@@ -105,9 +115,13 @@ def main() -> int:
     btc_close = btc["close"].to_numpy(dtype=float)
     for i, row in prem.iterrows():
         ts = int(row["ts"].timestamp() * 1000)
-        pos = int(np.searchsorted(btc_axis, ts, side="right")) - 1
-        if pos >= 24 and pos < len(btc_close):
-            prem.at[i, "btc_ret24h"] = (btc_close[pos] / btc_close[pos - 24] - 1.0) * 100.0
+        expected_base_t = (ts // HOUR_MS) * HOUR_MS - HOUR_MS
+        pos = int(np.searchsorted(btc_axis, expected_base_t, side="left"))
+        if pos < len(btc_axis) and int(btc_axis[pos]) == expected_base_t:
+            want_prev_t = expected_base_t - 24 * HOUR_MS
+            p_idx = int(np.searchsorted(btc_axis, want_prev_t, side="left"))
+            if p_idx < len(btc_axis) and int(btc_axis[p_idx]) == want_prev_t:
+                prem.at[i, "btc_ret24h"] = (btc_close[pos] / btc_close[p_idx] - 1.0) * 100.0
 
     lines = ["# U 场外溢价 × BTC 抄底联动（198，P7 前向积累）\n",
              f"- 生成：{datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}",
@@ -117,14 +131,18 @@ def main() -> int:
              "| 事件定义 | n | 24h 均值 | 72h 均值 | 168h 均值 | 判定 |",
              "|---|---|---:|---:|---:|---|"]
 
-    # A1：溢价尖峰 = z>2 或 由负转正且 >+30bps
+    # A1：溢价尖峰 = z>2 或 由负转正且 >+30bps（24h / 72h / 168h 精确对应表头三列）
     spike = prem[(prem["z"] > SPIKE_Z) | ((prem["prev"] <= 0) & (p > SPIKE_BPS))]
-    for col, h in [("r24", "24h"), ("r72", "72h"), ("r168", "168h")]:
-        vals = pd.to_numeric(spike[col], errors="coerce").dropna()
-        if len(vals):
-            lines.append(f"| 溢价尖峰 {col} | {len(vals)} | {vals.mean():+.2f}% | - | - | "
-                         f"{'样本不足' if len(vals) < MIN_EVENTS else '待 bootstrap'} |")
-    if spike.empty:
+    if not spike.empty:
+        a1_cells = []
+        valid_counts = []
+        for col in ("r24", "r72", "r168"):
+            vals = pd.to_numeric(spike[col], errors="coerce").dropna()
+            valid_counts.append(len(vals))
+            a1_cells.append(f"{vals.mean():+.2f}%（n={len(vals)}）" if len(vals) else "-")
+        verdict_a1 = "样本不足" if min(valid_counts, default=0) < MIN_EVENTS else "待 bootstrap"
+        lines.append(f"| 溢价尖峰（z>2 或转正>+30bps） | {len(spike)} | {' | '.join(a1_cells)} | {verdict_a1} |")
+    else:
         lines.append("| 溢价尖峰（z>2 或转正>+30bps） | 0 | - | - | - | 样本积累中 |")
 
     lines += ["\n## A2. BTC 大跌 × 溢价 regime 分层\n",
@@ -146,11 +164,22 @@ def main() -> int:
 
     lines += ["\n## B. 恐慌日描述（积累）\n", "| 日期 | 大跌日 BTC 24h | 当日溢价 | 次日溢价 | 溢价变化 |",
               "|---|---|---:|---:|---:|"]
-    prem["next_prem"] = prem["premium_buy_bps"].shift(-1)
+    # 按精确自然日 +1 天匹配次日溢价，杜绝跨断档把多日后样本误当次日
+    date_to_prem = {
+        pd.to_datetime(r["date"]).date(): float(r["premium_buy_bps"])
+        for _, r in prem.dropna(subset=["date", "premium_buy_bps"]).iterrows()
+    }
+    prem["next_prem"] = [
+        date_to_prem.get(pd.to_datetime(d).date() + pd.Timedelta(days=1), np.nan)
+        for d in prem["date"]
+    ]
+    dips = dips.assign(next_prem=prem.loc[dips.index, "next_prem"])
     for _, row in dips.iterrows():
+        np_val = row["next_prem"]
+        np_cell = f"{np_val:+.1f}bps" if pd.notna(np_val) else "-"
+        chg_cell = f"{np_val - row['premium_buy_bps']:+.1f}bps" if pd.notna(np_val) else "-"
         lines.append(f"| {row['date']} | {row['btc_ret24h']:+.2f}% | {row['premium_buy_bps']:+.1f}bps | "
-                     f"{row['next_prem']:+.1f}bps | "
-                     f"{row['next_prem'] - row['premium_buy_bps']:+.1f}bps |")
+                     f"{np_cell} | {chg_cell} |")
     if dips.empty:
         lines.append("| - | - | - | - | 无大跌日样本 |")
 

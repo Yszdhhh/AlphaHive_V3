@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import os
 from pathlib import Path
 
 import pandas as pd
@@ -51,12 +52,39 @@ def _build() -> "_Node":
     with _CONFIG.open("r", encoding="utf-8") as f:
         raw = yaml.safe_load(f)
 
-    def walk(d: dict) -> "_Node":
+    env_roots = {
+        "coinglass": os.environ.get("ALPHAHIVE_COINGLASS_ROOT", "").strip(),
+        "binance_free": (
+            os.environ.get("ALPHAHIVE_BINANCE_FREE_ROOT", "").strip()
+            or os.environ.get("BINANCE_DB_ROOT", "").strip()
+        ),
+    }
+    proj_override = os.environ.get("ALPHAHIVE_PROJECT_ROOT", "").strip()
+    proj_base = Path(proj_override) if proj_override else _PROJECT_ROOT
+    if isinstance(raw.get("project"), dict):
+        for sub_k in ("data", "reports", "config", "scripts"):
+            cur_val = str(raw["project"].get(sub_k, ""))
+            if not Path(cur_val).exists() or proj_override:
+                raw["project"][sub_k] = str(proj_base / sub_k)
+
+    def walk(group_name: str, d: dict) -> "_Node":
         children: dict[str, object] = {}
         root_p: Path | None = None
+        override_root = env_roots.get(group_name, "")
         for k, v in d.items():
             if k == "root":
-                root_p = Path(v)
+                if override_root:
+                    root_p = Path(override_root).expanduser()
+                else:
+                    cand_p = Path(v)
+                    if not cand_p.exists() and os.name != "nt":
+                        posix_map = {
+                            "coinglass": Path.home() / "QuantData" / "coinglass_db",
+                            "binance_free": Path.home() / "QuantData" / "binance_free_db",
+                        }
+                        root_p = posix_map.get(group_name, cand_p)
+                    else:
+                        root_p = cand_p
             else:
                 children[k] = v
         node = _Node(None, children)
@@ -68,7 +96,7 @@ def _build() -> "_Node":
 
     top = _Node(None, {})
     for group, cfg in raw.items():
-        top.children[group] = walk(cfg)  # type: ignore[assignment]
+        top.children[group] = walk(group, cfg)  # type: ignore[assignment]
     return top
 
 
@@ -89,20 +117,20 @@ def freshness(path: Path, ts_col: str | None = "t", max_age_h: float = 48.0) -> 
             if isinstance(idx, pd.DatetimeIndex):
                 last = idx.max()
                 age_h = (pd.Timestamp.now(tz=last.tz) - last).total_seconds() / 3600.0
-                return age_h, age_h > max_age_h
+                return float(age_h), bool(age_h > max_age_h)
             return float("nan"), True
         col = df[ts_col]
         if pd.api.types.is_datetime64_any_dtype(col):
             last = col.max()
             age_h = (pd.Timestamp.now(tz=last.tz) - last).total_seconds() / 3600.0
-            return age_h, age_h > max_age_h
+            return float(age_h), bool(age_h > max_age_h)
         last = pd.to_numeric(col, errors="coerce").dropna().max()
         if pd.isna(last):
             return float("nan"), True
         last_s = last / 1000.0 if last > 1e12 else last
         import time
         age_h = (time.time() - last_s) / 3600.0
-        return age_h, age_h > max_age_h
+        return float(age_h), bool(age_h > max_age_h)
     except Exception:  # noqa: BLE001
         return float("nan"), True
 
@@ -139,8 +167,8 @@ def health_report() -> dict[str, dict]:
                 df = pd.read_csv(p)
                 last = pd.to_datetime(df[ts_col], errors="coerce").max()
                 age_h = (pd.Timestamp.now(tz=last.tz) - last).total_seconds() / 3600
-                out[name] = {"exists": True, "last": str(last.date()), "age_h": round(age_h, 1),
-                             "stale": age_h > max_h}
+                out[name] = {"exists": True, "last": str(last.date()), "age_h": round(float(age_h), 1),
+                             "stale": bool(age_h > max_h)}
             except Exception:  # noqa: BLE001
                 out[name] = {"exists": True, "age_h": None, "stale": True}
             continue

@@ -13,8 +13,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
+import urllib.parse
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
@@ -31,8 +33,25 @@ REPORTS = PROJECT_ROOT / "reports"
 OUT_CSV = REPORTS / "newlisting_candidates.csv"
 BINANCE_ROOT = Path(str(paths.binance_free.raw_1h))
 RAW_DIR = PROJECT_ROOT / "data" / "newlisting_raw"
-EXCHANGE_URL = "https://fapi.binance.com/fapi/v1/exchangeInfo"
-KLINES_URL = "https://fapi.binance.com/fapi/v1/klines"
+# fapi.binance.com 对本机返回 HTTP 451（2026-09 起）；与 Hermes 拉取服务保持一致改用
+# binance.info 镜像（见 C:\Users\10639\AppData\Local\hermes\scripts\binance_data_config.py:45）
+FAPI_ROOT = os.environ.get("BINANCE_FUTURES_API", "https://www.binance.info").rstrip("/")
+RELAY_TOKEN = os.environ.get("BINANCE_RELAY_TOKEN", "").strip()
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+def _is_custom_relay(url: str) -> bool:
+    from urllib.parse import urlsplit
+    host = (urlsplit(url).hostname or "").lower()
+    return bool(host) and not host.endswith(("binance.info", "binance.com", "binance.vision"))
+
+EXCHANGE_URL = f"{FAPI_ROOT}/fapi/v1/exchangeInfo"
+KLINES_URL = f"{FAPI_ROOT}/fapi/v1/klines"
 NEW_DAYS = 90
 Z_WIN = 720
 Z_MIN = 360
@@ -64,10 +83,12 @@ def fetch_klines(sym: str) -> np.ndarray | None:
         return df
     chunks = []
     while start < pd.Timestamp.now(tz="UTC").timestamp() * 1000:
-        url = (f"{KLINES_URL}?symbol={sym}&interval=1h&startTime={start}&limit=1500")
+        # 中文/特殊符号交易对（如 哈基米USDT）需百分号编码，否则 urlopen 抛 ascii 编码错误
+        url = (f"{KLINES_URL}?symbol={urllib.parse.quote(sym)}&interval=1h&startTime={start}&limit=1500")
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-            with urllib.request.urlopen(req, timeout=20) as r:
+            hdrs = {"User-Agent": "Mozilla/5.0", **({"X-Relay-Token": RELAY_TOKEN} if (RELAY_TOKEN and _is_custom_relay(FAPI_ROOT)) else {})}
+            req = urllib.request.Request(url, headers=hdrs)
+            with _NO_REDIRECT_OPENER.open(req, timeout=20) as r:
                 data = json.loads(r.read())
         except Exception as exc:
             print(f"  [159] {sym} klines failed: {exc}")
@@ -93,8 +114,9 @@ def fetch_klines(sym: str) -> np.ndarray | None:
 
 def fetch_new_pool() -> dict[str, int]:
     """onboardDate < NEW_DAYS 天前的 TRADING 合约 → {symbol: onboard_ms}。"""
-    req = urllib.request.Request(EXCHANGE_URL, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=20) as r:
+    hdrs = {"User-Agent": "Mozilla/5.0", **({"X-Relay-Token": RELAY_TOKEN} if (RELAY_TOKEN and _is_custom_relay(FAPI_ROOT)) else {})}
+    req = urllib.request.Request(EXCHANGE_URL, headers=hdrs)
+    with _NO_REDIRECT_OPENER.open(req, timeout=20) as r:
         d = json.loads(r.read())
     now = pd.Timestamp.now(tz="UTC").timestamp() * 1000
     cutoff = now - NEW_DAYS * 24 * 3_600_000

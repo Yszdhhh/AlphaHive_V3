@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import html
+import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -142,9 +143,35 @@ def _health_bad() -> int:
         return -1
 
 
+def _cockpit_banner() -> str:
+    brief_p = REPORTS / "decision_support" / "latest_brief.json"
+    cockpit_p = OUT_DIR / "cockpit.html"
+    label = "尚未生成"
+    extra = ""
+    if brief_p.exists():
+        try:
+            d = json.loads(brief_p.read_text(encoding="utf-8"))
+            gate = d.get("risk_gate") or {}
+            exp = d.get("summary_exposure") or {}
+            label = str(gate.get("label") or label)
+            extra = (
+                f" · 净多敞口 {float(exp.get('net_directional_crypto_long') or 0)*100:.0f}%"
+                f" · 对冲 {float(exp.get('paired_hedge_gross') or 0)*100:.0f}%"
+            )
+        except Exception:  # noqa: BLE001
+            pass
+    link = '<a href="cockpit.html"><b>打开主观×量化辅助决策驾驶舱 →</b></a>' if cockpit_p.exists() or brief_p.exists() else "cockpit.html（待生成）"
+    return (
+        '<div style="background:#16202a;border:1px solid #2e4359;padding:10px 14px;margin:10px 0;border-radius:6px">'
+        f'🧭 <b>全天候四袖 × 主观情报决策驾驶舱</b>：{html.escape(label)}{html.escape(extra)} · {link}'
+        "</div>"
+    )
+
+
 def write_html(eq: dict[str, pd.Series], counts: dict) -> Path:
     now = datetime.now(TZ_CN)
     dev_n, fwd_n, fwd_pnl = _d_split()
+    banner_html = _cockpit_banner()
     rows = []
     fp = REPORTS / "forward_replay_returns.csv"
     if fp.exists():
@@ -191,6 +218,7 @@ img{{max-width:100%;background:#fff;border:1px solid #333}}
 <h1>AlphaHive 日看板</h1>
 <p>生成 {now:%Y-%m-%d %H:%M} 北京时间 · 静态页，无需服务 ·
 s001 法庭只看 <b>wash_cvd</b></p>
+{banner_html}
 <div class="kpi">
 <div>前向事件<br><b>{counts['n']}</b>（wash {counts['wash']} / bear {counts['bear']}）</div>
 <div>wash 24h 均<br><b>{html.escape(str(counts['ret24_wash']))}</b></div>

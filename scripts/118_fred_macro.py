@@ -25,8 +25,13 @@ import pandas as pd
 import requests
 import yaml
 
-CONFIG_DIR = Path(__file__).resolve().parents[1] / "config"
-MACRO_ROOT = Path(r"C:\Users\10639\Desktop\🔒 加密资产\coinglass_db\macro")
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+from harness.lib.data_registry import paths  # noqa: E402
+
+CONFIG_DIR = PROJECT_ROOT / "config"
+MACRO_ROOT = Path(str(paths.coinglass.macro))
 SOURCES_PATH = CONFIG_DIR / "macro_sources.yaml"
 SECRETS_PATH = CONFIG_DIR / "local_secrets.yaml"
 FRED_LIMIT = 100_000  # 单次返回上限（足够全历史）

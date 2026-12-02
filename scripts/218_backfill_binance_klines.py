@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -40,9 +41,22 @@ RAW_KL = Path(str(paths.binance_free.raw_1h)) / "klines"
 HIST_KL = DB / "history" / "klines"
 REPORT = PROJECT_ROOT / "reports" / "backfill_klines_218.md"
 
-FAPI = "https://fapi.binance.com/fapi/v1/klines"
-# 备用（部分网络）
-FAPI_ALT = "https://www.binance.com/fapi/v1/klines"
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_NO_REDIRECT_OPENER = urllib.request.build_opener(_NoRedirectHandler())
+
+def _is_custom_relay(url: str) -> bool:
+    from urllib.parse import urlsplit
+    host = (urlsplit(url).hostname or "").lower()
+    return bool(host) and not host.endswith(("binance.info", "binance.com", "binance.vision"))
+
+_ENV_FAPI = os.environ.get("BINANCE_FUTURES_API", "").strip().rstrip("/")
+RELAY_TOKEN = os.environ.get("BINANCE_RELAY_TOKEN", "").strip()
+FAPI = f"{_ENV_FAPI}/fapi/v1/klines" if _ENV_FAPI else "https://fapi.binance.com/fapi/v1/klines"
+FAPI_ALT = "https://www.binance.info/fapi/v1/klines"
 START_MS = 1_577_836_800_000  # 2020-01-01
 PAGE = 1000
 SLEEP = 0.22
@@ -74,8 +88,11 @@ def _http_json(url: str) -> list:
     last: Exception | None = None
     for attempt in range(4):
         try:
-            req = urllib.request.Request(url, headers=UA)
-            with urllib.request.urlopen(req, timeout=40) as r:
+            hdrs = dict(UA)
+            if RELAY_TOKEN and _is_custom_relay(url):
+                hdrs["X-Relay-Token"] = RELAY_TOKEN
+            req = urllib.request.Request(url, headers=hdrs)
+            with _NO_REDIRECT_OPENER.open(req, timeout=40) as r:
                 return json.loads(r.read())
         except Exception as e:  # noqa: BLE001
             last = e
